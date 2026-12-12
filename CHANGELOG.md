@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.27.0] - 2026-12-12
+### Security
+- 1inch `swap_tx` decodes the router calldata and accepts only the v6 generic `swap()`, bound to the requested source and destination tokens, amount and recipient (the wallet, or 0 for the sender). `srcReceiver` must be the executor the call hands control to, `flags` must be 0, and the minimum output must be at least the quote less slippage. Other router methods (`unoswap*`, `clipperSwap` and so on) are refused as unprovable. The output shows the decoded minimum, receivers and executor, and notes that the minimum is checked against 1inch's own quote. (#148)
+- A new admin-only policy field, `maxSwapSlippageBps` (default 300, range 0–5000), caps slippage for 1inch swaps and CoW orders. It is checked before any request is sent. (#148)
+- Restricted ERC-4337 native transfers need the recipient in the new admin-only `allowedNativeRecipients` list. `allowedToAddresses` no longer authorizes value transfers. A recipient reported to have code, or an unclear RPC answer, is refused. (#146, #148)
+- Swap transactions built by OpenOcean and Jupiter are checked against the request: router, tokens, recipient and minimum output. (#144)
+- Polymarket orders bind expiration and order type to the signed order. (#145)
+- The running admin dashboard's token and sessions stay with `serve_ui`; an MCP caller can no longer rotate them. (#143)
+- `httpJson` reads success bodies with an 8 MiB cap (16 KiB for errors) before parsing, including chunked, compressed and wrong-length bodies. Plan files are size-checked before every read and write (1 MiB per file, 64 MiB in total), and `mark_step` text is limited to 1024 characters. (#147)
+
+### Changed
+- Restricted wallets that send native value must list recipients in `allowedNativeRecipients`. Until an admin adds them, those transfers are refused.
+
 ## [1.26.0] - 2026-11-24
 ### Security
 - Bundler (ERC-4337) and x402 facilitator calls go through the checked public transport: https only, public addresses checked at connect time, redirects never followed, a 1 MB body cap, and errors that name only the host (no URL, response bytes or parser `rawPacket`). `x402_fetch` and ERC-8004 agent-card reads use the same body cap. (#138)
