@@ -102,6 +102,13 @@ export function loadPolicy() {
         return { ...FAIL_CLOSED_POLICY, notes: `Policy file unparseable: ${e?.message ?? e}. Falling back to fail-closed (refuse all).` };
     }
 }
+export const DEFAULT_SWAP_SLIPPAGE_BPS = 300;
+/** The admin swap slippage cap. Read-only: a missing policy file is not created here. */
+export function maxSwapSlippageBps() {
+    if (!existsSync(policyPath()))
+        return DEFAULT_SWAP_SLIPPAGE_BPS;
+    return loadPolicy().maxSwapSlippageBps ?? DEFAULT_SWAP_SLIPPAGE_BPS;
+}
 export function policyDigest(p) {
     // Stable hash for surfacing in status output. Recursively sort keys for
     // determinism. (A replacer ARRAY would filter NESTED keys too — the old
@@ -514,7 +521,9 @@ const ALLOWED_POLICY_FIELDS = new Set([
     'unrestricted',
     'allowedChains',
     'allowedToAddresses',
+    'allowedNativeRecipients',
     'blockedToAddresses',
+    'maxSwapSlippageBps',
     'maxTxValueWei',
     'maxTxGas',
     'maxDailySpendWei',
@@ -555,7 +564,7 @@ export function validatePolicyInput(input, stampUpdate = true) {
             }
         }
     }
-    for (const listField of ['allowedToAddresses', 'blockedToAddresses']) {
+    for (const listField of ['allowedToAddresses', 'allowedNativeRecipients', 'blockedToAddresses']) {
         const v = o[listField];
         if (v !== undefined) {
             if (!Array.isArray(v))
@@ -565,6 +574,11 @@ export function validatePolicyInput(input, stampUpdate = true) {
                     return { ok: false, error: `${listField} entries must be 0x-prefixed 20-byte hex addresses, got ${a}` };
                 }
             }
+        }
+    }
+    if (o.maxSwapSlippageBps !== undefined) {
+        if (typeof o.maxSwapSlippageBps !== 'number' || !Number.isInteger(o.maxSwapSlippageBps) || o.maxSwapSlippageBps < 0 || o.maxSwapSlippageBps > 5000) {
+            return { ok: false, error: 'maxSwapSlippageBps must be an integer from 0 to 5000' };
         }
     }
     if (o.maxTxValueWei !== undefined) {
@@ -773,7 +787,9 @@ export function validatePolicyInput(input, stampUpdate = true) {
         unrestricted: o.unrestricted,
         allowedChains: o.allowedChains,
         allowedToAddresses: o.allowedToAddresses,
+        allowedNativeRecipients: o.allowedNativeRecipients,
         blockedToAddresses: o.blockedToAddresses,
+        maxSwapSlippageBps: o.maxSwapSlippageBps,
         maxTxValueWei: o.maxTxValueWei,
         maxTxGas: o.maxTxGas,
         maxDailySpendWei: o.maxDailySpendWei,

@@ -23,16 +23,33 @@ Restricted signing supports:
 
 | Surface | Supported autonomous operations |
 | --- | --- |
-| ERC-4337 inner calls | Native transfers to recipients listed in `allowedToAddresses` that report no contract code; exact ERC-20 `transfer` and bounded `approve` |
+| ERC-4337 inner calls | Native transfers to recipients listed in `allowedNativeRecipients` that report no contract code; exact ERC-20 `transfer` and bounded `approve` |
 
 An RPC's `eth_getCode` answer never authorizes a native transfer on its own: a node can lie or lag, and code can be
 deployed at an address before the operation lands. Restricted native transfers therefore need the recipient in
-`allowedToAddresses`. With that list absent, they are refused. Reported code, or no clear answer, also refuses.
+`allowedNativeRecipients`, the admin's own list of native-transfer destinations. `allowedToAddresses` is not enough:
+it also lists contracts (routers, pools), and a false "no code" answer for one of them would send value into its
+fallback. With `allowedNativeRecipients` absent or empty, restricted native transfers are refused. Reported code, or
+no clear answer, also refuses.
 
 DEX, lending and other opaque protocol transactions must use the unsigned builder and external
 signing until a reviewed adapter can bind their complete asset effects. Existing `unrestricted`
 mode remains an explicit administrator opt-out from per-operation limits. It does not provide
 bounded spending and is not the suggested workaround for an unsupported protocol.
+
+### What the 1inch swap builder checks, and what it can't
+
+`chaingpt_dex_1inch_swap_tx` accepts only the v6 router's generic `swap()` and checks the calldata against the request:
+source and destination token, amount, `dstReceiver` (the wallet or 0), `srcReceiver` equal to the `executor` the call
+hands control to, `flags` equal to 0 (the only value in recorded live swaps), and a minimum output at or above the quote
+less the requested slippage. The decoded minimum output, receivers and executor are printed for the signer.
+
+**Limit: the quote is trusted.** The minimum output is compared with 1inch's own quote in the same answer, so a
+malicious or spoofed 1inch API can lower both together and every check still passes. Compare the printed minimum with
+an independent price before signing. An independent price floor is a tracked follow-up.
+
+Swap builders (1inch, CoW) refuse a `slippageBps` above the admin's `maxSwapSlippageBps` (default 300 = 3%), so an
+agent can't ask for 50%. Fee-on-transfer output tokens are checked at the router, not on receipt.
 
 Policy files may still contain `solana` and `tron` sections and Solana/Tron asset rules; they are
 validated for compatibility but no signer uses them.

@@ -1,5 +1,7 @@
+import { decodeFunctionData, parseAbi } from 'viem';
 import { resolveChain } from '../lib/chains.js';
 import { httpJson } from '../lib/http.js';
+import { maxSwapSlippageBps } from '../lib/agent-policy.js';
 /**
  * Tier-6.2 alternative DEX aggregators: 1inch v6 + CoW Protocol.
  *
@@ -35,6 +37,38 @@ function oneinchKey() {
 }
 function oneinchHeaders(key) {
     return { Authorization: `Bearer ${key}`, accept: 'application/json' };
+}
+// C10 row 726: the only 1inch call accepted is the v6 router's generic swap(), decoded and bound to the request: source
+// and destination token, amount, recipient (the wallet, or 0 = msg.sender) and a minimum output at or above the quote
+// less the requested slippage; no partial fill. Other selectors (unoswap*, clipperSwap*, ...) name their output token
+// or recipient only through pool data this tool can't check, so they are refused as unprovable (compatibility=true asks
+// 1inch for the generic method).
+// The source tokens go to srcReceiver, which must be the executor the same call hands control to (as in every recorded
+// live v6 swap, test fixtures): a different srcReceiver would send the user's tokens elsewhere. flags must be 0, the only
+// value 1inch sets in the recorded swaps (bit 0 is partial fill, bit 1 extra ETH; any other bit is unknown here).
+// LIMIT (quote trust): the minimum output is checked against the quote in the same 1inch answer, so a malicious or
+// spoofed 1inch API can lower both together. The decoded fields are shown to the signer; an independent price floor is a
+// tracked follow-up.
+const ONEINCH_SWAP_ABI = parseAbi([
+    'function swap(address executor, (address srcToken, address dstToken, address srcReceiver, address dstReceiver, uint256 amount, uint256 minReturnAmount, uint256 flags) desc, bytes data) payable returns (uint256 returnAmount, uint256 spentAmount)',
+]);
+const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
+export function checkOneInchSwap(data, want) {
+    let executor, desc;
+    try {
+        [executor, desc] = decodeFunctionData({ abi: ONEINCH_SWAP_ABI, data: data }).args;
+    }
+    catch {
+        throw new Error('1inch returned calldata other than the router swap() this tool can check; refusing to build it.');
+    }
+    const recipient = desc.dstReceiver.toLowerCase();
+    const minOut = (want.quotedOut * BigInt(10_000 - want.slippageBps)) / 10000n;
+    if (desc.srcToken.toLowerCase() !== want.inToken || desc.dstToken.toLowerCase() !== want.outToken || desc.amount !== want.amount
+        || (recipient !== want.from && recipient !== ZERO_ADDR) || desc.srcReceiver.toLowerCase() !== executor.toLowerCase()
+        || desc.flags !== 0n || want.quotedOut <= 0n || desc.minReturnAmount <= 0n || desc.minReturnAmount < minOut) {
+        throw new Error('1inch returned a swap() whose tokens, amount, receivers, flags or minimum output differ from this request; refusing to build it.');
+    }
+    return { executor: executor.toLowerCase(), srcReceiver: desc.srcReceiver.toLowerCase(), dstReceiver: recipient, minReturnAmount: desc.minReturnAmount, flags: desc.flags };
 }
 const NATIVE_ADDR_1INCH = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
 function normalize(addr) {
@@ -190,9 +224,18 @@ export async function handleAggregatorTool(name, args) {
             const isSwap = name === 'chaingpt_dex_1inch_swap_tx';
             const path = isSwap ? 'swap' : 'quote';
             const params = new URLSearchParams({ src: inToken, dst: outToken, amount });
+            const slippageBps = Number(args.slippageBps ?? 100);
             if (isSwap) {
+                if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 5000) {
+                    return { content: [{ type: 'text', text: `slippageBps must be an integer between 0 and 5000 (got ${args.slippageBps}).` }] };
+                }
+                const cap = maxSwapSlippageBps();
+                if (slippageBps > cap) {
+                    return { content: [{ type: 'text', text: `slippageBps ${slippageBps} is above the admin cap of ${cap} (policy maxSwapSlippageBps); refusing to build it.` }] };
+                }
                 params.set('from', String(args.from));
-                params.set('slippage', String(Number(args.slippageBps ?? 100) / 100));
+                params.set('slippage', String(slippageBps / 100));
+                params.set('compatibility', 'true');
             }
             const url = `${ONEINCH_BASE}/${chain.chainId}/${path}?${params.toString()}`;
             const res = await httpJson(url, { headers: oneinchHeaders(key) });
@@ -227,6 +270,19 @@ export async function handleAggregatorTool(name, args) {
                     || value !== (inToken === NATIVE_ADDR_1INCH ? BigInt(amount) : 0n)) {
                     throw new Error('1inch returned a transaction that is not a 1inch router call for this swap; refusing to build it.');
                 }
+                let quotedOut = 0n;
+                try {
+                    quotedOut = BigInt(res.dstAmount ?? 0);
+                }
+                catch { /* not a number: refused below */ }
+                const f = checkOneInchSwap(res.tx.data, { from: String(args.from).toLowerCase(), inToken, outToken, amount: BigInt(amount), quotedOut, slippageBps });
+                lines.push('');
+                lines.push('--- Checked in the calldata (verify before signing) ---');
+                lines.push(`Minimum out:     ${formatAmount(f.minReturnAmount.toString(), Number(res?.dstToken?.decimals ?? res?.toToken?.decimals ?? 18))} ${outSym} (${f.minReturnAmount} base units)`);
+                lines.push(`dstReceiver:     ${f.dstReceiver}${f.dstReceiver === ZERO_ADDR ? ' (0 = the signing wallet)' : ''}`);
+                lines.push(`srcReceiver:     ${f.srcReceiver}`);
+                lines.push(`executor:        ${f.executor}`);
+                lines.push('The minimum is checked against 1inch\'s own quote: a malicious or spoofed 1inch answer could lower both. Compare it with an independent price before signing.');
                 lines.push('');
                 lines.push('--- Unsigned transaction ---');
                 lines.push(JSON.stringify({
@@ -274,6 +330,10 @@ export async function handleAggregatorTool(name, args) {
                             text: `slippageBps must be an integer between 0 and 5000 (got ${args.slippageBps}). 100 = 1%; 5000 = 50% (max).`,
                         }],
                 };
+            }
+            const slippageCap = maxSwapSlippageBps();
+            if (slippageBps > slippageCap) {
+                return { content: [{ type: 'text', text: `slippageBps ${slippageBps} is above the admin cap of ${slippageCap} (policy maxSwapSlippageBps); refusing to build it.` }] };
             }
             const validForMin = Number(args.validForMinutes ?? 30);
             const validTo = Math.floor(Date.now() / 1000) + validForMin * 60;

@@ -6,7 +6,28 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import './_setup.js';
 
-import { aggregatorTools, handleAggregatorTool } from '../tools/aggregators.js';
+import { aggregatorTools, handleAggregatorTool, checkOneInchSwap } from '../tools/aggregators.js';
+import { decodeFunctionData, encodeAbiParameters, encodeFunctionData, parseAbi, parseAbiParameters } from 'viem';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+// The 1inch v6 AggregationRouterV6 swap(); its selector is 0x07ed2379 on every chain.
+const SWAP_ABI = parseAbi(['function swap(address executor, (address srcToken, address dstToken, address srcReceiver, address dstReceiver, uint256 amount, uint256 minReturnAmount, uint256 flags) desc, bytes data) payable returns (uint256 returnAmount, uint256 spentAmount)']);
+const WALLET = '0x1111111111111111111111111111111111111111';
+const USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
+const WETH = '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2';
+const USDT = '0xdac17f958d2ee523a2206206994597c13d831ec7';
+const DAI = '0x6b175474e89094c44da98b954eedeac495271d0f';
+const ROUTER = '0x111111125421cA6dc452d289314280a0f8842A65';
+const NATIVE = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+const EXECUTOR = '0xe37e799d5077682fa0a244d46e5649f71457bd09';
+const swapData = (over: Record<string, unknown> = {}) => encodeFunctionData({ abi: SWAP_ABI, functionName: 'swap', args: [
+  '0xe37e799d5077682fa0a244d46e5649f71457bd09',
+  { srcToken: USDC, dstToken: WETH, srcReceiver: '0xe37e799d5077682fa0a244d46e5649f71457bd09', dstReceiver: WALLET,
+    amount: 100_000_000n, minReturnAmount: 49_500_000_000_000_000n, flags: 0n, ...over } as any,
+  '0x',
+] });
 
 describe('Aggregator tool definitions', () => {
   it('exposes 4 aggregator tools', () => {
@@ -118,7 +139,7 @@ describe('1inch tools — key gating', () => {
           tx: {
             from: '0x1111111111111111111111111111111111111111',
             to: '0x111111125421cA6dc452d289314280a0f8842A65', // 1inch v6 router
-            data: '0x12aa3caf',
+            data: swapData(),
             value: '0',
             gas: '300000',
           },
@@ -157,6 +178,153 @@ describe('1inch tools — key gating', () => {
     await expect(handleAggregatorTool('chaingpt_dex_1inch_swap_tx', args)).rejects.toThrow(/not a 1inch router call/);
     swap({ to: '0x111111125421cA6dc452d289314280a0f8842A65', from: '0x3333333333333333333333333333333333333333' });
     await expect(handleAggregatorTool('chaingpt_dex_1inch_swap_tx', args)).rejects.toThrow(/not a 1inch router call/);
+  });
+});
+
+describe('C10 row 726: 1inch calldata is decoded and bound to the request', () => {
+  beforeEach(() => { vi.restoreAllMocks(); process.env.ONEINCH_API_KEY = 'test-1inch-key'; });
+  afterEach(() => { delete process.env.ONEINCH_API_KEY; });
+  const args = { network: 'ethereum', inToken: USDC, outToken: WETH, amountIn: '100', decimalsIn: 6, from: WALLET, slippageBps: 100, acknowledgeMainnet: true };
+  const answer = (data: string, extra: Record<string, unknown> = {}) => vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    new Response(JSON.stringify({ dstAmount: '50000000000000000', tx: { from: WALLET, to: ROUTER, data, value: '0', ...extra } }), { status: 200 }));
+
+  it('pins the v6 swap() selector and passes a legitimate generic route, asking 1inch for it', async () => {
+    expect(swapData().slice(0, 10)).toBe('0x07ed2379');
+    const fetch = answer(swapData());
+    expect((await handleAggregatorTool('chaingpt_dex_1inch_swap_tx', args)).content[0].text).toContain('Unsigned transaction');
+    expect(new URL(String(fetch.mock.calls[0][0])).searchParams.get('compatibility')).toBe('true');
+    answer(swapData({ dstReceiver: '0x0000000000000000000000000000000000000000' })); // 0 = msg.sender, the wallet
+    expect((await handleAggregatorTool('chaingpt_dex_1inch_swap_tx', args)).content[0].text).toContain('Unsigned transaction');
+  });
+
+  it.each([
+    ['source token', { srcToken: USDT }],
+    ['destination token', { dstToken: DAI }],
+    ['recipient', { dstReceiver: '0x2222222222222222222222222222222222222222' }],
+    ['amount', { amount: 100_000_001n }],
+    ['minimum output below quote less slippage', { minReturnAmount: 49_499_999_999_999_999n }],
+    ['zero minimum output', { minReturnAmount: 0n }],
+    ['partial fill flag (bit 0)', { flags: 1n }],
+    ['extra-ETH flag (bit 1)', { flags: 2n }],
+    ['unknown flag (bit 2)', { flags: 4n }],
+    ['high unknown flag bit', { flags: 1n << 255n }],
+    ['srcReceiver (forged: not the executor)', { srcReceiver: '0x3333333333333333333333333333333333333333' }],
+    ['srcReceiver (the wallet itself, not the executor)', { srcReceiver: WALLET }],
+    ['source token 0x0 where the native sentinel 0xeee was asked', { srcToken: '0x0000000000000000000000000000000000000000' }],
+  ])('refuses a swap() with a different %s', async (_what, over) => {
+    answer(swapData(over));
+    await expect(handleAggregatorTool('chaingpt_dex_1inch_swap_tx', args)).rejects.toThrow(/differ from this request/);
+  });
+
+  it('refuses a zero or missing quote, other selectors and undecodable calldata as unprovable', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ dstAmount: '0', tx: { from: WALLET, to: ROUTER, data: swapData({ minReturnAmount: 1n }), value: '0' } }), { status: 200 }));
+    await expect(handleAggregatorTool('chaingpt_dex_1inch_swap_tx', args)).rejects.toThrow(/differ from this request/);
+    // unoswap(uint256 token, uint256 amount, uint256 minReturn, uint256 dex): the output token lives in pool data.
+    const unoswap = '0x83800a8e' + encodeAbiParameters(parseAbiParameters('uint256, uint256, uint256, uint256'), [BigInt(USDC), 100_000_000n, 1n, 7n]).slice(2);
+    for (const data of [unoswap, '0x12aa3caf', '0x', 'not hex', swapData().slice(0, 100)]) {
+      answer(data);
+      await expect(handleAggregatorTool('chaingpt_dex_1inch_swap_tx', args)).rejects.toThrow(/router swap\(\) this tool can check/);
+    }
+  });
+
+  it('shows the signer the decoded minimum output, receivers and executor, and the quote-trust limit', async () => {
+    answer(swapData());
+    const text = (await handleAggregatorTool('chaingpt_dex_1inch_swap_tx', args)).content[0].text;
+    expect(text).toContain('Minimum out:');
+    expect(text).toContain('(49500000000000000 base units)');
+    expect(text).toContain(`dstReceiver:     ${WALLET}`);
+    expect(text).toContain(`srcReceiver:     ${EXECUTOR}`);
+    expect(text).toContain(`executor:        ${EXECUTOR}`);
+    expect(text).toMatch(/malicious or spoofed 1inch answer could lower both/);
+  });
+
+  it('passes a valid native-source swap (value = amount), asked as 0xeee or as 0x0', async () => {
+    const native = { ...args, inToken: NATIVE, decimalsIn: 18, amountIn: '1' };
+    const data = swapData({ srcToken: NATIVE, amount: 10n ** 18n });
+    answer(data, { value: String(10n ** 18n) });
+    expect((await handleAggregatorTool('chaingpt_dex_1inch_swap_tx', native)).content[0].text).toContain('Unsigned transaction');
+    answer(data, { value: String(10n ** 18n) });
+    expect((await handleAggregatorTool('chaingpt_dex_1inch_swap_tx', { ...native, inToken: '0x0000000000000000000000000000000000000000' })).content[0].text)
+      .toContain('Unsigned transaction');
+    answer(swapData({ srcToken: '0x0000000000000000000000000000000000000000', amount: 10n ** 18n }), { value: String(10n ** 18n) });
+    await expect(handleAggregatorTool('chaingpt_dex_1inch_swap_tx', native)).rejects.toThrow(/differ from this request/);
+  });
+
+  it('refuses clipperSwap as unprovable', async () => {
+    // clipperSwap(address clipperExchange, uint256 srcToken, address dstToken, uint256 inputAmount, uint256 outputAmount,
+    //   uint256 goodUntil, bytes32 r, bytes32 vs): the v6 router's other method; the recipient is implicit.
+    const clipper = encodeFunctionData({ abi: parseAbi(['function clipperSwap(address, uint256, address, uint256, uint256, uint256, bytes32, bytes32)']),
+      functionName: 'clipperSwap', args: [EXECUTOR, BigInt(USDC), WETH, 100_000_000n, 1n, 2n ** 40n, `0x${'11'.repeat(32)}`, `0x${'22'.repeat(32)}`] });
+    answer(clipper);
+    await expect(handleAggregatorTool('chaingpt_dex_1inch_swap_tx', args)).rejects.toThrow(/router swap\(\) this tool can check/);
+  });
+
+  it('recorded live v6 swap() calls from two or more chains pass the srcReceiver = executor and flags = 0 rules', () => {
+    // Real swap() transactions to the v6 router, read from public RPCs (fixtures/oneinch-v6-swaps.json, README in it).
+    const fx = JSON.parse(readFileSync(new URL('./fixtures/oneinch-v6-swaps.json', import.meta.url), 'utf8'));
+    expect(new Set(fx.swaps.map((s: any) => s.chainId)).size).toBeGreaterThanOrEqual(2);
+    let checked = 0;
+    for (const s of fx.swaps) {
+      expect(s.input.slice(0, 10)).toBe('0x07ed2379');
+      const [executor, d] = decodeFunctionData({ abi: SWAP_ABI, data: s.input }).args as any;
+      expect(d.srcReceiver.toLowerCase()).toBe(executor.toLowerCase());
+      expect(d.flags).toBe(0n);
+      // The full check where the caller is also the receiver (one fixture pays a third party, which this tool refuses).
+      if (d.dstReceiver.toLowerCase() !== s.from && BigInt(d.dstReceiver) !== 0n) continue;
+      const f = checkOneInchSwap(s.input, { from: s.from, inToken: d.srcToken.toLowerCase(), outToken: d.dstToken.toLowerCase(), amount: d.amount,
+        quotedOut: d.minReturnAmount, slippageBps: 0 });
+      expect(f.srcReceiver).toBe(f.executor);
+      checked++;
+    }
+    expect(checked).toBeGreaterThanOrEqual(8);
+  });
+
+  it('refuses a fractional or out-of-range slippage before calling 1inch', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    for (const slippageBps of [12.5, -1, 5001]) {
+      expect((await handleAggregatorTool('chaingpt_dex_1inch_swap_tx', { ...args, slippageBps })).content[0].text).toMatch(/slippageBps must be an integer/);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('C10 row 726 (R4): the admin slippage cap', () => {
+  let dir: string;
+  beforeEach(() => { vi.restoreAllMocks(); process.env.ONEINCH_API_KEY = 'test-1inch-key'; dir = mkdtempSync(join(tmpdir(), 'slip-')); });
+  afterEach(() => { delete process.env.ONEINCH_API_KEY; delete process.env.CHAINGPT_AGENT_POLICY_FILE; rmSync(dir, { recursive: true, force: true }); });
+  const args = { network: 'ethereum', inToken: USDC, outToken: WETH, amountIn: '100', decimalsIn: 6, from: WALLET, acknowledgeMainnet: true };
+  const policy = (extra: Record<string, unknown>) => {
+    const file = join(dir, 'policy.json');
+    writeFileSync(file, JSON.stringify({ version: 1, killSwitch: true, ...extra }));
+    process.env.CHAINGPT_AGENT_POLICY_FILE = file;
+  };
+
+  it('defaults to 300 bps with no policy file, refuses above it before any fetch, and creates no file', async () => {
+    process.env.CHAINGPT_AGENT_POLICY_FILE = join(dir, 'missing.json');
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    expect((await handleAggregatorTool('chaingpt_dex_1inch_swap_tx', { ...args, slippageBps: 301 })).content[0].text).toMatch(/above the admin cap of 300/);
+    expect((await handleAggregatorTool('chaingpt_dex_1inch_swap_tx', { ...args, slippageBps: 5000 })).content[0].text).toMatch(/above the admin cap of 300/);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(() => readFileSync(join(dir, 'missing.json'))).toThrow();
+    fetch.mockResolvedValueOnce(new Response(JSON.stringify({ dstAmount: '50000000000000000', tx: { from: WALLET, to: ROUTER, data: swapData({ minReturnAmount: 48_500_000_000_000_000n }), value: '0' } }), { status: 200 }));
+    expect((await handleAggregatorTool('chaingpt_dex_1inch_swap_tx', { ...args, slippageBps: 300 })).content[0].text).toContain('Unsigned transaction');
+  });
+
+  it('follows the admin policy value, and the same cap holds for CoW orders', async () => {
+    policy({ maxSwapSlippageBps: 50 });
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    expect((await handleAggregatorTool('chaingpt_dex_1inch_swap_tx', { ...args, slippageBps: 51 })).content[0].text).toMatch(/above the admin cap of 50/);
+    expect((await handleAggregatorTool('chaingpt_dex_cow_create_order', { network: 'ethereum', sellToken: USDC, buyToken: WETH, sellAmount: '100',
+      sellDecimals: 6, from: WALLET, slippageBps: 51, acknowledgeMainnet: true })).content[0].text).toMatch(/above the admin cap of 50/);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('a policy with a bad maxSwapSlippageBps fails closed for signing and still caps swaps at 300', async () => {
+    const { validatePolicyInput } = await import('../lib/agent-policy.js');
+    for (const bad of [-1, 5001, 1.5, '300']) expect(validatePolicyInput({ version: 1, killSwitch: false, maxSwapSlippageBps: bad }).ok).toBe(false);
+    expect(validatePolicyInput({ version: 1, killSwitch: false, maxSwapSlippageBps: 0 }).ok).toBe(true);
+    policy({ maxSwapSlippageBps: 9999 });
+    expect((await handleAggregatorTool('chaingpt_dex_1inch_swap_tx', { ...args, slippageBps: 301 })).content[0].text).toMatch(/above the admin cap of 300/);
   });
 });
 

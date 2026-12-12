@@ -78,12 +78,18 @@ describe('asset and policy fences', () => {
     expect(() => checkAssetLimits('base', [{ ...base.assets[0], amount: '101' }], policy, activity)).toThrow(/limit/);
   });
   it('authorizes restricted native transfers by the admin allowlist, not by an RPC no-code answer (H097-csf_e1ec95ce)', () => {
-    const listed: AgentPolicy = { ...policy, allowedToAddresses: [recipient] };
+    const listed: AgentPolicy = { ...policy, allowedNativeRecipients: [recipient] };
     expect(() => checkNativeRecipient(recipient, '0x', listed)).not.toThrow();
+    expect(() => checkNativeRecipient(recipient.toUpperCase().replace('0X', '0x'), '0x', listed)).not.toThrow();
     // An RPC saying "no code" is not enough: an unlisted recipient is refused, with or without an allowlist.
-    for (const p of [policy, { ...policy, allowedToAddresses: [] }, { ...policy, allowedToAddresses: [token] }]) {
-      expect(() => checkNativeRecipient(recipient, '0x', p)).toThrow(/allowedToAddresses/);
+    for (const p of [policy, { ...policy, allowedNativeRecipients: [] }, { ...policy, allowedNativeRecipients: [token] }]) {
+      expect(() => checkNativeRecipient(recipient, '0x', p)).toThrow(/allowedNativeRecipients/);
     }
+    // C10 row 727: a contract the admin allowed as a call destination (a router) is not a native recipient, even when an
+    // RPC falsely answers "0x" for it; allowedToAddresses no longer authorizes value calls at all.
+    const router = '0x111111125421ca6dc452d289314280a0f8842a65';
+    expect(() => checkNativeRecipient(router, '0x', { ...policy, allowedToAddresses: [router, recipient] })).toThrow(/allowedNativeRecipients/);
+    expect(() => checkNativeRecipient(recipient, '0x', { ...policy, allowedToAddresses: [recipient] })).toThrow(/allowedNativeRecipients/);
     // A listed recipient that reports code, or no clear answer, still refuses (fails closed).
     for (const code of ['0x6080', '0xef0100' + '11'.repeat(20), null, undefined, '']) {
       expect(() => checkNativeRecipient(recipient, code, listed)).toThrow(/opaque contract fallback/);
