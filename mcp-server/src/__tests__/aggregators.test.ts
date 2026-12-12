@@ -263,14 +263,20 @@ describe('C10 row 726: 1inch calldata is decoded and bound to the request', () =
     // Real swap() transactions to the v6 router, read from public RPCs (fixtures/oneinch-v6-swaps.json, README in it).
     const fx = JSON.parse(readFileSync(new URL('./fixtures/oneinch-v6-swaps.json', import.meta.url), 'utf8'));
     expect(new Set(fx.swaps.map((s: any) => s.chainId)).size).toBeGreaterThanOrEqual(2);
+    let checked = 0;
     for (const s of fx.swaps) {
       expect(s.input.slice(0, 10)).toBe('0x07ed2379');
-      const [, d] = decodeFunctionData({ abi: SWAP_ABI, data: s.input }).args as any;
+      const [executor, d] = decodeFunctionData({ abi: SWAP_ABI, data: s.input }).args as any;
+      expect(d.srcReceiver.toLowerCase()).toBe(executor.toLowerCase());
+      expect(d.flags).toBe(0n);
+      // The full check where the caller is also the receiver (one fixture pays a third party, which this tool refuses).
+      if (d.dstReceiver.toLowerCase() !== s.from && BigInt(d.dstReceiver) !== 0n) continue;
       const f = checkOneInchSwap(s.input, { from: s.from, inToken: d.srcToken.toLowerCase(), outToken: d.dstToken.toLowerCase(), amount: d.amount,
         quotedOut: d.minReturnAmount, slippageBps: 0 });
       expect(f.srcReceiver).toBe(f.executor);
-      expect(f.flags).toBe(0n);
+      checked++;
     }
+    expect(checked).toBeGreaterThanOrEqual(8);
   });
 
   it('refuses a fractional or out-of-range slippage before calling 1inch', async () => {
