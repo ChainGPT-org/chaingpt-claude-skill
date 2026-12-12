@@ -7,6 +7,22 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import './_setup.js';
 
 import { aggregatorTools, handleAggregatorTool } from '../tools/aggregators.js';
+import { encodeAbiParameters, encodeFunctionData, parseAbi, parseAbiParameters } from 'viem';
+
+// The 1inch v6 AggregationRouterV6 swap(); its selector is 0x07ed2379 on every chain.
+const SWAP_ABI = parseAbi(['function swap(address executor, (address srcToken, address dstToken, address srcReceiver, address dstReceiver, uint256 amount, uint256 minReturnAmount, uint256 flags) desc, bytes data) payable returns (uint256 returnAmount, uint256 spentAmount)']);
+const WALLET = '0x1111111111111111111111111111111111111111';
+const USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
+const WETH = '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2';
+const USDT = '0xdac17f958d2ee523a2206206994597c13d831ec7';
+const DAI = '0x6b175474e89094c44da98b954eedeac495271d0f';
+const ROUTER = '0x111111125421cA6dc452d289314280a0f8842A65';
+const swapData = (over: Record<string, unknown> = {}) => encodeFunctionData({ abi: SWAP_ABI, functionName: 'swap', args: [
+  '0xe37e799d5077682fa0a244d46e5649f71457bd09',
+  { srcToken: USDC, dstToken: WETH, srcReceiver: '0xe37e799d5077682fa0a244d46e5649f71457bd09', dstReceiver: WALLET,
+    amount: 100_000_000n, minReturnAmount: 49_500_000_000_000_000n, flags: 0n, ...over } as any,
+  '0x',
+] });
 
 describe('Aggregator tool definitions', () => {
   it('exposes 4 aggregator tools', () => {
@@ -118,7 +134,7 @@ describe('1inch tools — key gating', () => {
           tx: {
             from: '0x1111111111111111111111111111111111111111',
             to: '0x111111125421cA6dc452d289314280a0f8842A65', // 1inch v6 router
-            data: '0x12aa3caf',
+            data: swapData(),
             value: '0',
             gas: '300000',
           },
@@ -157,6 +173,55 @@ describe('1inch tools — key gating', () => {
     await expect(handleAggregatorTool('chaingpt_dex_1inch_swap_tx', args)).rejects.toThrow(/not a 1inch router call/);
     swap({ to: '0x111111125421cA6dc452d289314280a0f8842A65', from: '0x3333333333333333333333333333333333333333' });
     await expect(handleAggregatorTool('chaingpt_dex_1inch_swap_tx', args)).rejects.toThrow(/not a 1inch router call/);
+  });
+});
+
+describe('C10 row 726: 1inch calldata is decoded and bound to the request', () => {
+  beforeEach(() => { vi.restoreAllMocks(); process.env.ONEINCH_API_KEY = 'test-1inch-key'; });
+  afterEach(() => { delete process.env.ONEINCH_API_KEY; });
+  const args = { network: 'ethereum', inToken: USDC, outToken: WETH, amountIn: '100', decimalsIn: 6, from: WALLET, slippageBps: 100, acknowledgeMainnet: true };
+  const answer = (data: string, extra: Record<string, unknown> = {}) => vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    new Response(JSON.stringify({ dstAmount: '50000000000000000', tx: { from: WALLET, to: ROUTER, data, value: '0', ...extra } }), { status: 200 }));
+
+  it('pins the v6 swap() selector and passes a legitimate generic route, asking 1inch for it', async () => {
+    expect(swapData().slice(0, 10)).toBe('0x07ed2379');
+    const fetch = answer(swapData());
+    expect((await handleAggregatorTool('chaingpt_dex_1inch_swap_tx', args)).content[0].text).toContain('Unsigned transaction');
+    expect(new URL(String(fetch.mock.calls[0][0])).searchParams.get('compatibility')).toBe('true');
+    answer(swapData({ dstReceiver: '0x0000000000000000000000000000000000000000' })); // 0 = msg.sender, the wallet
+    expect((await handleAggregatorTool('chaingpt_dex_1inch_swap_tx', args)).content[0].text).toContain('Unsigned transaction');
+  });
+
+  it.each([
+    ['source token', { srcToken: USDT }],
+    ['destination token', { dstToken: DAI }],
+    ['recipient', { dstReceiver: '0x2222222222222222222222222222222222222222' }],
+    ['amount', { amount: 100_000_001n }],
+    ['minimum output below quote less slippage', { minReturnAmount: 49_499_999_999_999_999n }],
+    ['zero minimum output', { minReturnAmount: 0n }],
+    ['partial fill', { flags: 1n }],
+  ])('refuses a swap() with a different %s', async (_what, over) => {
+    answer(swapData(over));
+    await expect(handleAggregatorTool('chaingpt_dex_1inch_swap_tx', args)).rejects.toThrow(/differ from this request/);
+  });
+
+  it('refuses a zero or missing quote, other selectors and undecodable calldata as unprovable', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ dstAmount: '0', tx: { from: WALLET, to: ROUTER, data: swapData({ minReturnAmount: 1n }), value: '0' } }), { status: 200 }));
+    await expect(handleAggregatorTool('chaingpt_dex_1inch_swap_tx', args)).rejects.toThrow(/differ from this request/);
+    // unoswap(uint256 token, uint256 amount, uint256 minReturn, uint256 dex): the output token lives in pool data.
+    const unoswap = '0x83800a8e' + encodeAbiParameters(parseAbiParameters('uint256, uint256, uint256, uint256'), [BigInt(USDC), 100_000_000n, 1n, 7n]).slice(2);
+    for (const data of [unoswap, '0x12aa3caf', '0x', 'not hex', swapData().slice(0, 100)]) {
+      answer(data);
+      await expect(handleAggregatorTool('chaingpt_dex_1inch_swap_tx', args)).rejects.toThrow(/router swap\(\) this tool can check/);
+    }
+  });
+
+  it('refuses a fractional or out-of-range slippage before calling 1inch', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    for (const slippageBps of [12.5, -1, 5001]) {
+      expect((await handleAggregatorTool('chaingpt_dex_1inch_swap_tx', { ...args, slippageBps })).content[0].text).toMatch(/slippageBps must be an integer/);
+    }
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 

@@ -113,6 +113,13 @@ export interface AgentPolicy {
   allowedChains?: number[];
   /** Allowed to-addresses (lowercase hex). Empty/missing means any address allowed. */
   allowedToAddresses?: string[];
+  /**
+   * Recipients an admin classified as native-transfer destinations (lowercase hex, normally EOAs). Restricted
+   * ERC-4337 native transfers (empty calldata, value > 0) go only to these. Kept apart from allowedToAddresses,
+   * which also lists contracts: an RPC's "no code" answer never makes a listed contract a native recipient.
+   * Missing or empty: restricted native transfers are refused.
+   */
+  allowedNativeRecipients?: string[];
   /** Explicit blocklist (lowercase hex). Wins over allowedToAddresses. */
   blockedToAddresses?: string[];
   /** Max native-coin value per tx, as a wei string. Missing means no cap. */
@@ -736,6 +743,7 @@ const ALLOWED_POLICY_FIELDS = new Set<keyof AgentPolicy>([
   'unrestricted',
   'allowedChains',
   'allowedToAddresses',
+  'allowedNativeRecipients',
   'blockedToAddresses',
   'maxTxValueWei',
   'maxTxGas',
@@ -785,7 +793,7 @@ export function validatePolicyInput(input: unknown, stampUpdate = true): Validat
       }
     }
   }
-  for (const listField of ['allowedToAddresses', 'blockedToAddresses'] as const) {
+  for (const listField of ['allowedToAddresses', 'allowedNativeRecipients', 'blockedToAddresses'] as const) {
     const v = o[listField];
     if (v !== undefined) {
       if (!Array.isArray(v)) return { ok: false, error: `${listField} must be an array of addresses` };
@@ -954,6 +962,7 @@ export function validatePolicyInput(input: unknown, stampUpdate = true): Validat
     unrestricted: o.unrestricted as boolean | undefined,
     allowedChains: o.allowedChains as number[] | undefined,
     allowedToAddresses: o.allowedToAddresses as string[] | undefined,
+    allowedNativeRecipients: o.allowedNativeRecipients as string[] | undefined,
     blockedToAddresses: o.blockedToAddresses as string[] | undefined,
     maxTxValueWei: o.maxTxValueWei as string | undefined,
     maxTxGas: o.maxTxGas as string | undefined,

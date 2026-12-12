@@ -23,11 +23,14 @@ Restricted signing supports:
 
 | Surface | Supported autonomous operations |
 | --- | --- |
-| ERC-4337 inner calls | Native transfers to recipients listed in `allowedToAddresses` that report no contract code; exact ERC-20 `transfer` and bounded `approve` |
+| ERC-4337 inner calls | Native transfers to recipients listed in `allowedNativeRecipients` that report no contract code; exact ERC-20 `transfer` and bounded `approve` |
 
 An RPC's `eth_getCode` answer never authorizes a native transfer on its own: a node can lie or lag, and code can be
 deployed at an address before the operation lands. Restricted native transfers therefore need the recipient in
-`allowedToAddresses`. With that list absent, they are refused. Reported code, or no clear answer, also refuses.
+`allowedNativeRecipients`, the admin's own list of native-transfer destinations. `allowedToAddresses` is not enough:
+it also lists contracts (routers, pools), and a false "no code" answer for one of them would send value into its
+fallback. With `allowedNativeRecipients` absent or empty, restricted native transfers are refused. Reported code, or
+no clear answer, also refuses.
 
 DEX, lending and other opaque protocol transactions must use the unsigned builder and external
 signing until a reviewed adapter can bind their complete asset effects. Existing `unrestricted`

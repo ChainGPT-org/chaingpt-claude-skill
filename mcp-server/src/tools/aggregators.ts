@@ -1,5 +1,5 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
-import { type Hex } from 'viem';
+import { decodeFunctionData, parseAbi, type Hex } from 'viem';
 import { CHAINS, resolveChain } from '../lib/chains.js';
 import { httpJson } from '../lib/http.js';
 
@@ -46,6 +46,32 @@ function oneinchKey(): string | null {
 
 function oneinchHeaders(key: string): Record<string, string> {
   return { Authorization: `Bearer ${key}`, accept: 'application/json' };
+}
+
+// C10 row 726: the only 1inch call accepted is the v6 router's generic swap(), decoded and bound to the request: source
+// and destination token, amount, recipient (the wallet, or 0 = msg.sender) and a minimum output at or above the quote
+// less the requested slippage; no partial fill. Other selectors (unoswap*, clipperSwap*, ...) name their output token
+// or recipient only through pool data this tool can't check, so they are refused as unprovable (compatibility=true asks
+// 1inch for the generic method). The quote itself comes from 1inch (accepted quote trust).
+const ONEINCH_SWAP_ABI = parseAbi([
+  'function swap(address executor, (address srcToken, address dstToken, address srcReceiver, address dstReceiver, uint256 amount, uint256 minReturnAmount, uint256 flags) desc, bytes data) payable returns (uint256 returnAmount, uint256 spentAmount)',
+]);
+const ONEINCH_PARTIAL_FILL = 1n;
+const ZERO_ADDR = '0x0000000000000000000000000000000000000000';
+function checkOneInchSwap(data: unknown, want: { from: string; inToken: string; outToken: string; amount: bigint; quotedOut: bigint; slippageBps: number }): void {
+  let desc;
+  try {
+    desc = decodeFunctionData({ abi: ONEINCH_SWAP_ABI, data: data as Hex }).args[1];
+  } catch {
+    throw new Error('1inch returned calldata other than the router swap() this tool can check; refusing to build it.');
+  }
+  const recipient = desc.dstReceiver.toLowerCase();
+  const minOut = (want.quotedOut * BigInt(10_000 - want.slippageBps)) / 10_000n;
+  if (desc.srcToken.toLowerCase() !== want.inToken || desc.dstToken.toLowerCase() !== want.outToken || desc.amount !== want.amount
+    || (recipient !== want.from && recipient !== ZERO_ADDR) || (desc.flags & ONEINCH_PARTIAL_FILL) !== 0n
+    || want.quotedOut <= 0n || desc.minReturnAmount <= 0n || desc.minReturnAmount < minOut) {
+    throw new Error('1inch returned a swap() whose tokens, amount, recipient or minimum output differ from this request; refusing to build it.');
+  }
 }
 
 const NATIVE_ADDR_1INCH = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
@@ -213,9 +239,14 @@ export async function handleAggregatorTool(
       const isSwap = name === 'chaingpt_dex_1inch_swap_tx';
       const path = isSwap ? 'swap' : 'quote';
       const params = new URLSearchParams({ src: inToken, dst: outToken, amount });
+      const slippageBps = Number(args.slippageBps ?? 100);
       if (isSwap) {
+        if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 5000) {
+          return { content: [{ type: 'text', text: `slippageBps must be an integer between 0 and 5000 (got ${args.slippageBps}).` }] };
+        }
         params.set('from', String(args.from));
-        params.set('slippage', String(Number(args.slippageBps ?? 100) / 100));
+        params.set('slippage', String(slippageBps / 100));
+        params.set('compatibility', 'true');
       }
       const url = `${ONEINCH_BASE}/${chain.chainId}/${path}?${params.toString()}`;
       const res = await httpJson<any>(url, { headers: oneinchHeaders(key) });
@@ -251,6 +282,11 @@ export async function handleAggregatorTool(
           || value !== (inToken === NATIVE_ADDR_1INCH ? BigInt(amount) : 0n)) {
           throw new Error('1inch returned a transaction that is not a 1inch router call for this swap; refusing to build it.');
         }
+        let quotedOut = 0n;
+        try {
+          quotedOut = BigInt(res.dstAmount ?? 0);
+        } catch { /* not a number: refused below */ }
+        checkOneInchSwap(res.tx.data, { from: String(args.from).toLowerCase(), inToken, outToken, amount: BigInt(amount), quotedOut, slippageBps });
         lines.push('');
         lines.push('--- Unsigned transaction ---');
         lines.push(JSON.stringify({

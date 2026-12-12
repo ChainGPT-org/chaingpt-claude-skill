@@ -514,6 +514,7 @@ const ALLOWED_POLICY_FIELDS = new Set([
     'unrestricted',
     'allowedChains',
     'allowedToAddresses',
+    'allowedNativeRecipients',
     'blockedToAddresses',
     'maxTxValueWei',
     'maxTxGas',
@@ -555,7 +556,7 @@ export function validatePolicyInput(input, stampUpdate = true) {
             }
         }
     }
-    for (const listField of ['allowedToAddresses', 'blockedToAddresses']) {
+    for (const listField of ['allowedToAddresses', 'allowedNativeRecipients', 'blockedToAddresses']) {
         const v = o[listField];
         if (v !== undefined) {
             if (!Array.isArray(v))
@@ -773,6 +774,7 @@ export function validatePolicyInput(input, stampUpdate = true) {
         unrestricted: o.unrestricted,
         allowedChains: o.allowedChains,
         allowedToAddresses: o.allowedToAddresses,
+        allowedNativeRecipients: o.allowedNativeRecipients,
         blockedToAddresses: o.blockedToAddresses,
         maxTxValueWei: o.maxTxValueWei,
         maxTxGas: o.maxTxGas,
