@@ -25,7 +25,35 @@ const DEFAULT_DIR = join(homedir(), '.chaingpt-mcp', 'plans');
 // Quotas: save_plan is model-callable, so it must not be able to fill the disk or make list_plans parse gigabytes.
 const MAX_PLAN_BYTES = 256 * 1024;      // serialized payload + notes at save time
 const MAX_PLANS = 500;
-const MAX_PLAN_FILE_BYTES = 1024 * 1024; // on-disk file incl. execution journal; larger files are skipped by list
+const MAX_PLAN_FILE_BYTES = 1024 * 1024; // on-disk file incl. execution journal: every write is held to it, larger files are never parsed
+const MAX_DIR_BYTES = 64 * 1024 * 1024;   // every file in the plan directory together
+const MAX_JOURNAL_FIELD = 1024;           // mark_step txHash / note, in characters
+
+// C10 row 723: every full read is preceded by a size check. An oversized plan stays on disk exactly as it is (never
+// parsed, rewritten or removed by these tools); the user moves or deletes it by hand.
+async function readPlanText(path: string): Promise<string> {
+  const { size } = await stat(path);
+  if (size > MAX_PLAN_FILE_BYTES) {
+    throw Object.assign(new Error(`The plan file is ${size} bytes, over the ${MAX_PLAN_FILE_BYTES}-byte limit. It is left as it is: move or delete it by hand.`), { oversized: true });
+  }
+  return readFile(path, 'utf8');
+}
+const oversized = (e: unknown): string => ((e as { oversized?: boolean })?.oversized ? ` ${(e as Error).message}` : '');
+
+// C10 row 723: the final serialized plan (journal included) and the whole plan directory are bounded on every write.
+async function writePlan(path: string, plan: PersistedPlan): Promise<void> {
+  const bytes = Buffer.byteLength(JSON.stringify(plan));
+  if (bytes > MAX_PLAN_FILE_BYTES) throw new Error(`The plan would be ${bytes} bytes; the limit is ${MAX_PLAN_FILE_BYTES}.`);
+  let total = bytes;
+  for (const f of await readdir(planDir()).catch(() => [] as string[])) {
+    const other = join(planDir(), f);
+    if (other === path) continue;
+    const st = await stat(other).catch(() => null);
+    if (st?.isFile()) total += st.size;
+  }
+  if (total > MAX_DIR_BYTES) throw new Error(`Saved plans would take ${total} bytes; the limit is ${MAX_DIR_BYTES}. Delete old plans first.`);
+  durableJson(path, plan);
+}
 
 function planDir(): string {
   return process.env.CHAINGPT_PLAN_DIR?.trim() || DEFAULT_DIR;
@@ -244,7 +272,7 @@ async function handlePlanToolUnlocked(
       let createdAt = now;
       if (exists) {
         try {
-          const prev = JSON.parse(await readFile(path, 'utf8')) as PersistedPlan;
+          const prev = JSON.parse(await readPlanText(path)) as PersistedPlan;
           if (Object.keys(prev.executions ?? {}).length) throw new Error('A journaled plan cannot be overwritten. Create a new plan name.');
           if (prev?.createdAt) createdAt = prev.createdAt;
         } catch (e: any) { throw new Error(`Cannot safely overwrite plan: ${e.message}`); }
@@ -259,7 +287,7 @@ async function handlePlanToolUnlocked(
         notes,
         payload,
       };
-      durableJson(path, persisted);
+      await writePlan(path, persisted);
       return {
         content: [{
           type: 'text',
@@ -273,9 +301,9 @@ async function handlePlanToolUnlocked(
       const path = planPath(planName);
       let raw: string;
       try {
-        raw = await readFile(path, 'utf8');
-      } catch {
-        return { content: [{ type: 'text', text: `Plan "${planName}" not found at ${path}.` }] };
+        raw = await readPlanText(path);
+      } catch (e) {
+        return { content: [{ type: 'text', text: `Plan "${planName}" ${oversized(e) ? `is unreadable at ${path}.${oversized(e)}` : `not found at ${path}.`}` }] };
       }
       let parsed: PersistedPlan;
       try {
@@ -345,9 +373,9 @@ async function handlePlanToolUnlocked(
       const path = planPath(planName);
       let plan: PersistedPlan;
       try {
-        plan = JSON.parse(await readFile(path, 'utf8')) as PersistedPlan;
-      } catch {
-        return { content: [{ type: 'text', text: `Plan "${planName}" not found or unreadable at ${path}.` }] };
+        plan = JSON.parse(await readPlanText(path)) as PersistedPlan;
+      } catch (e) {
+        return { content: [{ type: 'text', text: `Plan "${planName}" not found or unreadable at ${path}.${oversized(e)}` }] };
       }
       const steps = planSteps(plan);
       if (!steps || steps.length === 0) {
@@ -382,7 +410,7 @@ async function handlePlanToolUnlocked(
           const operationId = `plan:${operationFingerprint({ name: plan.name, planParams, step: { ...step, id: String(step.id) } })}`;
           journal[String(step.id)] = { ts: new Date().toISOString(), status: 'claimed', operationId };
         }
-        durableJson(path, plan);
+        await writePlan(path, plan);
       }
       const lines: string[] = [];
       for (const step of claimed) lines.push(`IN FLIGHT step ${step.id}: operationId=${journal[String(step.id)].operationId}. Reconcile; never execute with a new id.`);
@@ -421,13 +449,16 @@ async function handlePlanToolUnlocked(
       const status = (args.status === 'skipped' ? 'skipped' : 'done') as 'done' | 'skipped';
       const txHash = args.txHash ? String(args.txHash) : undefined;
       const note = args.note ? String(args.note) : undefined;
+      if ((txHash?.length ?? 0) > MAX_JOURNAL_FIELD || (note?.length ?? 0) > MAX_JOURNAL_FIELD) {
+        return { content: [{ type: 'text', text: `txHash and note are limited to ${MAX_JOURNAL_FIELD} characters each.` }] };
+      }
       const overwrite = Boolean(args.overwrite);
       const path = planPath(planName);
       let plan: PersistedPlan;
       try {
-        plan = JSON.parse(await readFile(path, 'utf8')) as PersistedPlan;
-      } catch {
-        return { content: [{ type: 'text', text: `Plan "${planName}" not found or unreadable at ${path}.` }] };
+        plan = JSON.parse(await readPlanText(path)) as PersistedPlan;
+      } catch (e) {
+        return { content: [{ type: 'text', text: `Plan "${planName}" not found or unreadable at ${path}.${oversized(e)}` }] };
       }
       const steps = planSteps(plan) ?? [];
       if (!steps.some((s) => String(s.id) === stepId)) {
@@ -449,7 +480,7 @@ async function handlePlanToolUnlocked(
       if (status === 'done' && !txHash) throw new Error('A completed step requires its broadcast transaction hash.');
       plan.executions[stepId] = { ts: new Date().toISOString(), status, txHash, note, operationId: existing?.operationId };
       plan.updatedAt = new Date().toISOString();
-      durableJson(path, plan);
+      await writePlan(path, plan);
       const remaining = steps.filter(s => !plan.executions![String(s.id)] || plan.executions![String(s.id)].status === 'claimed').length;
       return {
         content: [{
@@ -471,7 +502,7 @@ async function handlePlanToolUnlocked(
       }
       const path = planPath(planName);
       try {
-        const plan = JSON.parse(await readFile(path, 'utf8')) as PersistedPlan;
+        const plan = JSON.parse(await readPlanText(path)) as PersistedPlan;
         if (Object.values(plan.executions ?? {}).some(e => e.status === 'claimed')) throw new Error('Cannot delete a plan with in-flight claims. Reconcile first.');
         await unlink(path);
         return { content: [{ type: 'text', text: `✓ Deleted plan "${planName}" from ${path}.` }] };

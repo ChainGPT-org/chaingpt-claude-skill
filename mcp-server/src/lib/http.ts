@@ -6,7 +6,13 @@
  * server's install size.
  */
 
+import { readBounded } from './public-url.js';
+
 const DEFAULT_TIMEOUT_MS = 15_000;
+// C10 row 721: answers are read through readBounded, never res.json()/res.text(), so an oversized, chunked or
+// decompressed body is refused once it passes the limit instead of being buffered whole. Callers can raise maxBytes.
+const DEFAULT_MAX_BYTES = 8 * 1024 * 1024;
+const ERROR_BODY_BYTES = 16 * 1024; // only the first 200 characters of an error body are shown
 const USER_AGENT = 'chaingpt-mcp/1.2 (+https://github.com/ChainGPT-org/chaingpt-claude-skill)';
 
 export interface HttpOpts {
@@ -14,6 +20,8 @@ export interface HttpOpts {
   body?: unknown;
   headers?: Record<string, string>;
   timeoutMs?: number;
+  /** Largest response body read, in bytes (default 8 MiB). */
+  maxBytes?: number;
 }
 
 /** Keep authentication material out of diagnostics, including reflected/truncated bodies. */
@@ -77,11 +85,11 @@ export async function httpJson<T = unknown>(url: string, opts: HttpOpts = {}): P
         await res.body?.cancel().catch(() => undefined);
         throw new Error('Authenticated HTTP failure');
       }
-      const text = await safeText(res);
+      const text = await safeText(res, controller.signal);
       throw new Error(`HTTP ${res.status} ${res.statusText} for ${diagnostics.url}${text ? ` — ${text.slice(0, 200)}` : ''}`);
     }
 
-    return (await res.json()) as T;
+    return JSON.parse(await readBounded(res, opts.maxBytes ?? DEFAULT_MAX_BYTES, controller.signal)) as T;
   } catch (error) {
     if (!diagnostics.authenticated) throw error;
     // Do not retain the original error/cause: fetch, parsers and servers can echo credentials.
@@ -92,9 +100,9 @@ export async function httpJson<T = unknown>(url: string, opts: HttpOpts = {}): P
   }
 }
 
-async function safeText(res: Response): Promise<string> {
+async function safeText(res: Response, signal: AbortSignal): Promise<string> {
   try {
-    return await res.text();
+    return await readBounded(res, ERROR_BODY_BYTES, signal);
   } catch {
     return '';
   }

@@ -292,3 +292,58 @@ describe('durable scheduled claims', () => {
     expect(results.filter(r => r.status === 'rejected')).toHaveLength(1);
   });
 });
+
+// C10 row 723: every plan read is size-checked first, and every write (journal included) is bounded per file and in total.
+describe('plan storage bounds on every read and write', () => {
+  const fs = () => import('node:fs');
+  beforeEach(async () => {
+    const { mkdirSync } = await fs();
+    rmSync(TMP_DIR, { recursive: true, force: true });
+    mkdirSync(TMP_DIR, { recursive: true });
+  });
+
+  it('never parses, rewrites or removes an oversized existing plan', async () => {
+    const { writeFileSync, readFileSync } = await fs();
+    const path = join(TMP_DIR, 'huge.json');
+    const raw = JSON.stringify({ name: 'huge', createdAt: 'x', updatedAt: 'x', payload: { steps: [{ id: 1, atUnix: 1 }], pad: 'y'.repeat(1024 * 1024) } });
+    writeFileSync(path, raw);
+    for (const [tool, args] of [
+      ['chaingpt_strategy_load_plan', {}],
+      ['chaingpt_strategy_due_steps', { claim: true }],
+      ['chaingpt_strategy_mark_step', { stepId: 1, txHash: '0xabc' }],
+      ['chaingpt_strategy_delete_plan', { confirm: true }],
+    ] as const) {
+      const r = await handlePlanTool(tool, { name: 'huge', ...args });
+      expect(r.content[0].text, tool).toMatch(/over the 1048576-byte limit/);
+    }
+    const overwrite = handlePlanTool('chaingpt_strategy_save_plan', { name: 'huge', payload: {}, overwrite: true });
+    await expect(overwrite).rejects.toThrow(/over the 1048576-byte limit/);
+    expect(readFileSync(path, 'utf8')).toBe(raw);
+  });
+
+  it('bounds mark_step note and txHash, and the final plan with its journal', async () => {
+    const { writeFileSync, readFileSync } = await fs();
+    await handlePlanTool('chaingpt_strategy_save_plan', { name: 'j', payload: { steps: [{ id: 1, atUnix: 1 }, { id: 2, atUnix: 1 }] } });
+    const r = await handlePlanTool('chaingpt_strategy_mark_step', { name: 'j', stepId: 1, txHash: '0xabc', note: 'n'.repeat(1025) });
+    expect(r.content[0].text).toMatch(/limited to 1024 characters/);
+    expect(JSON.parse(readFileSync(join(TMP_DIR, 'j.json'), 'utf8')).executions).toBeUndefined();
+    // Normal journal flow still works within the limits.
+    expect((await handlePlanTool('chaingpt_strategy_mark_step', { name: 'j', stepId: 1, txHash: '0x' + 'a'.repeat(64), note: 'n'.repeat(1024) })).content[0].text).toContain('marked done');
+    // A plan just under the file limit cannot grow past it through the journal.
+    const plan = { name: 'edge', createdAt: 'x', updatedAt: 'x', payload: { steps: [{ id: 1, atUnix: 1 }], pad: '' } };
+    plan.payload.pad = 'p'.repeat(1024 * 1024 - 600 - JSON.stringify(plan).length);
+    const raw = JSON.stringify(plan);
+    writeFileSync(join(TMP_DIR, 'edge.json'), raw);
+    await expect(handlePlanTool('chaingpt_strategy_mark_step', { name: 'edge', stepId: 1, txHash: '0xabc', note: 'n'.repeat(1000) })).rejects.toThrow(/limit is 1048576/);
+    expect(readFileSync(join(TMP_DIR, 'edge.json'), 'utf8')).toBe(raw);
+  });
+
+  it('bounds the whole plan directory on every write', async () => {
+    const { writeFileSync, truncateSync } = await fs();
+    await handlePlanTool('chaingpt_strategy_save_plan', { name: 'before', payload: { steps: [{ id: 1, atUnix: 1 }] } });
+    writeFileSync(join(TMP_DIR, 'filler.bin'), '');
+    truncateSync(join(TMP_DIR, 'filler.bin'), 64 * 1024 * 1024); // sparse: 64 MiB apparent size
+    await expect(handlePlanTool('chaingpt_strategy_save_plan', { name: 'after', payload: {} })).rejects.toThrow(/limit is 67108864/);
+    await expect(handlePlanTool('chaingpt_strategy_due_steps', { name: 'before', claim: true })).rejects.toThrow(/limit is 67108864/);
+  });
+});
