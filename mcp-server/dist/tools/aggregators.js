@@ -56,7 +56,7 @@ function checkOneInchSwap(data, want) {
         throw new Error('1inch returned calldata other than the router swap() this tool can check; refusing to build it.');
     }
     const recipient = desc.dstReceiver.toLowerCase();
-    const minOut = (want.quotedOut * BigInt(10_000 - want.slippageBps)) / 10_000n;
+    const minOut = (want.quotedOut * BigInt(10_000 - want.slippageBps)) / 10000n;
     if (desc.srcToken.toLowerCase() !== want.inToken || desc.dstToken.toLowerCase() !== want.outToken || desc.amount !== want.amount
         || (recipient !== want.from && recipient !== ZERO_ADDR) || (desc.flags & ONEINCH_PARTIAL_FILL) !== 0n
         || want.quotedOut <= 0n || desc.minReturnAmount <= 0n || desc.minReturnAmount < minOut) {
