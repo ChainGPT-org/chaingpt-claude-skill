@@ -37,6 +37,20 @@ signing until a reviewed adapter can bind their complete asset effects. Existing
 mode remains an explicit administrator opt-out from per-operation limits. It does not provide
 bounded spending and is not the suggested workaround for an unsupported protocol.
 
+### What the 1inch swap builder checks, and what it can't
+
+`chaingpt_dex_1inch_swap_tx` accepts only the v6 router's generic `swap()` and checks the calldata against the request:
+source and destination token, amount, `dstReceiver` (the wallet or 0), `srcReceiver` equal to the `executor` the call
+hands control to, `flags` equal to 0 (the only value in recorded live swaps), and a minimum output at or above the quote
+less the requested slippage. The decoded minimum output, receivers and executor are printed for the signer.
+
+**Limit: the quote is trusted.** The minimum output is compared with 1inch's own quote in the same answer, so a
+malicious or spoofed 1inch API can lower both together and every check still passes. Compare the printed minimum with
+an independent price before signing. An independent price floor is a tracked follow-up.
+
+Swap builders (1inch, CoW) refuse a `slippageBps` above the admin's `maxSwapSlippageBps` (default 300 = 3%), so an
+agent can't ask for 50%. Fee-on-transfer output tokens are checked at the router, not on receipt.
+
 Policy files may still contain `solana` and `tron` sections and Solana/Tron asset rules; they are
 validated for compatibility but no signer uses them.
 

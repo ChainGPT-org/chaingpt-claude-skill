@@ -120,6 +120,11 @@ export interface AgentPolicy {
    * Missing or empty: restricted native transfers are refused.
    */
   allowedNativeRecipients?: string[];
+  /**
+   * Highest slippage (basis points) a swap builder may ask an aggregator for. Missing: 300 (3%). Admin-only like every
+   * field here, so a prompt-injected agent can't ask for 50%.
+   */
+  maxSwapSlippageBps?: number;
   /** Explicit blocklist (lowercase hex). Wins over allowedToAddresses. */
   blockedToAddresses?: string[];
   /** Max native-coin value per tx, as a wei string. Missing means no cap. */
@@ -240,6 +245,13 @@ export function loadPolicy(): AgentPolicy {
   } catch (e: any) {
     return { ...FAIL_CLOSED_POLICY, notes: `Policy file unparseable: ${e?.message ?? e}. Falling back to fail-closed (refuse all).` };
   }
+}
+
+export const DEFAULT_SWAP_SLIPPAGE_BPS = 300;
+/** The admin swap slippage cap. Read-only: a missing policy file is not created here. */
+export function maxSwapSlippageBps(): number {
+  if (!existsSync(policyPath())) return DEFAULT_SWAP_SLIPPAGE_BPS;
+  return loadPolicy().maxSwapSlippageBps ?? DEFAULT_SWAP_SLIPPAGE_BPS;
 }
 
 export function policyDigest(p: AgentPolicy): string {
@@ -745,6 +757,7 @@ const ALLOWED_POLICY_FIELDS = new Set<keyof AgentPolicy>([
   'allowedToAddresses',
   'allowedNativeRecipients',
   'blockedToAddresses',
+  'maxSwapSlippageBps',
   'maxTxValueWei',
   'maxTxGas',
   'maxDailySpendWei',
@@ -802,6 +815,11 @@ export function validatePolicyInput(input: unknown, stampUpdate = true): Validat
           return { ok: false, error: `${listField} entries must be 0x-prefixed 20-byte hex addresses, got ${a}` };
         }
       }
+    }
+  }
+  if (o.maxSwapSlippageBps !== undefined) {
+    if (typeof o.maxSwapSlippageBps !== 'number' || !Number.isInteger(o.maxSwapSlippageBps) || o.maxSwapSlippageBps < 0 || o.maxSwapSlippageBps > 5000) {
+      return { ok: false, error: 'maxSwapSlippageBps must be an integer from 0 to 5000' };
     }
   }
   if (o.maxTxValueWei !== undefined) {
@@ -964,6 +982,7 @@ export function validatePolicyInput(input: unknown, stampUpdate = true): Validat
     allowedToAddresses: o.allowedToAddresses as string[] | undefined,
     allowedNativeRecipients: o.allowedNativeRecipients as string[] | undefined,
     blockedToAddresses: o.blockedToAddresses as string[] | undefined,
+    maxSwapSlippageBps: o.maxSwapSlippageBps as number | undefined,
     maxTxValueWei: o.maxTxValueWei as string | undefined,
     maxTxGas: o.maxTxGas as string | undefined,
     maxDailySpendWei: o.maxDailySpendWei as string | undefined,
