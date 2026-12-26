@@ -16,7 +16,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe('OpenOcean v4 atomic units', () => {
   it('preserves sub-gwei RPC gas and native input precision', async () => {
-    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response({ result: '0x3b9aca' })).mockResolvedValueOnce(response(quote));
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response({ result: '0x3b9aca' })).mockResolvedValueOnce(response(quote)).mockResolvedValueOnce(response({ result: '0x06' }));
     await handleDexTool('chaingpt_dex_quote', { network: 'base', inToken: native, outToken: usdc, amountIn: '0.01' });
     const url = new URL(String(fetch.mock.calls[1][0]));
     expect(url.searchParams.get('amountDecimals')).toBe('10000000000000000');

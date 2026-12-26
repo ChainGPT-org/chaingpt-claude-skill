@@ -181,7 +181,7 @@ describe('1inch tools — key gating', () => {
   });
 });
 
-describe('C10 row 726: 1inch calldata is decoded and bound to the request', () => {
+describe('1inch calldata is decoded and bound to the request', () => {
   beforeEach(() => { vi.restoreAllMocks(); process.env.ONEINCH_API_KEY = 'test-1inch-key'; });
   afterEach(() => { delete process.env.ONEINCH_API_KEY; });
   const args = { network: 'ethereum', inToken: USDC, outToken: WETH, amountIn: '100', decimalsIn: 6, from: WALLET, slippageBps: 100, acknowledgeMainnet: true };
@@ -288,7 +288,7 @@ describe('C10 row 726: 1inch calldata is decoded and bound to the request', () =
   });
 });
 
-describe('C10 row 726 (R4): the admin slippage cap', () => {
+describe('The admin slippage cap', () => {
   let dir: string;
   beforeEach(() => { vi.restoreAllMocks(); process.env.ONEINCH_API_KEY = 'test-1inch-key'; dir = mkdtempSync(join(tmpdir(), 'slip-')); });
   afterEach(() => { delete process.env.ONEINCH_API_KEY; delete process.env.CHAINGPT_AGENT_POLICY_FILE; rmSync(dir, { recursive: true, force: true }); });

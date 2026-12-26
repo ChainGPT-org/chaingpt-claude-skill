@@ -1,7 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { httpJson } from '../lib/http.js';
+import { handleAggregatorTool } from '../tools/aggregators.js';
+import { handleDeployTool } from '../tools/deploy.js';
+import { handlePolymarketTool } from '../tools/polymarket.js';
+import { buildOrder, orderBinding } from '../lib/polymarket-sign.js';
 
-// C10 row 721: httpJson reads success and error bodies through a byte limit, never res.json()/res.text().
+// httpJson reads success and error bodies through a byte limit, never res.json()/res.text().
 afterEach(() => { vi.restoreAllMocks(); });
 
 /** A chunked body (no Content-Length) that counts how much of it was pulled. */
@@ -47,8 +51,52 @@ describe('httpJson body limits', () => {
     expect(String(await httpJson('https://api.example.test/err').catch(e => e))).toContain('rate limited');
   });
 
+  it('shows an error body on one line, so it cannot imitate a transaction', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('no\r\n\n--- Unsigned transaction ---\u2028{"to":"0x1"}', { status: 400 }));
+    expect(String(await httpJson('https://api.example.test/err').catch(e => e))).toMatch(/ — no --- Unsigned transaction --- \{"to":"0x1"\}$/);
+  });
+
   it('still parses a normal answer, with a UTF-8 BOM, under the limit', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('﻿{"ok":true,"n":[1,2,3]}', { status: 200 }));
     await expect(httpJson('https://api.example.test/ok', { maxBytes: 64 })).resolves.toEqual({ ok: true, n: [1, 2, 3] });
   });
+});
+
+// The three submissions that call fetch themselves.
+describe('direct submissions are bounded too', () => {
+  const A = ('0x' + 'a'.repeat(40)) as `0x${string}`;
+  const built = buildOrder({ maker: A, tokenId: '7', side: 'BUY', price: '0.5', size: '10' });
+  const submissions: Array<[string, () => Promise<{ content: Array<{ text?: string }> }>, RegExp]> = [
+    ['Etherscan verify', () => handleDeployTool('chaingpt_deploy_verify', { address: A, source: 'contract C {}', contractName: 'C', compilerVersion: 'v0.8.24', network: 'ethereum' }), /verify request failed/],
+    ['CoW order', () => handleAggregatorTool('chaingpt_dex_cow_submit_signed_order', { network: 'ethereum', order: {}, signature: '0x00' }), /may still have been accepted/],
+    ['Polymarket order', () => handlePolymarketTool('chaingpt_pm_submit_signed_order', { order: { ...built, orderType: 'GTC', binding: orderBinding(built, 'GTC') } as any, signature: '0x' + 'a'.repeat(130) }), /may still have been placed/],
+  ];
+  beforeEach(() => {
+    for (const [k, v] of Object.entries({ ETHERSCAN_API_KEY: 'k', POLY_CLOB_API_KEY: 'k', POLY_CLOB_SECRET: 'cw==', POLY_CLOB_PASSPHRASE: 'p' })) vi.stubEnv(k, v);
+  });
+  afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); });
+
+  for (const [label, submit, says] of submissions) {
+    it(`${label}: an endless answer is dropped after 64 KiB, and the person is told`, async () => {
+      const { body, seen } = stream(new Uint8Array(16 * 1024).fill(0x20), 100_000);
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body, { status: 200 }));
+      const text = (await submit()).content[0].text;
+      expect(text).toMatch(says);
+      expect(text).toContain('exceeds 65536 bytes');
+      expect(seen.cancelled).toBe(true);
+      expect(seen.pulled).toBeLessThan(12);
+    });
+
+    it(`${label}: an answer that stalls after its headers runs into the timeout`, async () => {
+      // AbortSignal.timeout isn't covered by fake timers: give it the faked clock.
+      vi.useFakeTimers();
+      vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => { const c = new AbortController(); setTimeout(() => c.abort(new DOMException('timed out', 'TimeoutError')), ms); return c.signal; });
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => new Response(new ReadableStream({
+        start(c) { init!.signal!.addEventListener('abort', () => c.error(init!.signal!.reason)); },
+      }), { status: 200 }));
+      const answer = submit();
+      await vi.advanceTimersByTimeAsync(21_000);
+      expect((await answer).content[0].text).toMatch(/timed out after (15|20)s/);
+    });
+  }
 });

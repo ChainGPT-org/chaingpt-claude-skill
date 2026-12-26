@@ -293,7 +293,7 @@ describe('durable scheduled claims', () => {
   });
 });
 
-// C10 row 723: every plan read is size-checked first, and every write (journal included) is bounded per file and in total.
+// Every plan read is size-checked first, and every write (journal included) is bounded per file and in total.
 describe('plan storage bounds on every read and write', () => {
   const fs = () => import('node:fs');
   beforeEach(async () => {

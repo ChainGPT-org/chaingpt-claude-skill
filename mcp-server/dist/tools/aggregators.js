@@ -1,6 +1,7 @@
 import { decodeFunctionData, parseAbi } from 'viem';
 import { resolveChain } from '../lib/chains.js';
 import { httpJson } from '../lib/http.js';
+import { readBounded } from '../lib/public-url.js';
 import { maxSwapSlippageBps } from '../lib/agent-policy.js';
 /**
  * Tier-6.2 alternative DEX aggregators: 1inch v6 + CoW Protocol.
@@ -38,7 +39,7 @@ function oneinchKey() {
 function oneinchHeaders(key) {
     return { Authorization: `Bearer ${key}`, accept: 'application/json' };
 }
-// C10 row 726: the only 1inch call accepted is the v6 router's generic swap(), decoded and bound to the request: source
+// The only 1inch call accepted is the v6 router's generic swap(), decoded and bound to the request: source
 // and destination token, amount, recipient (the wallet, or 0 = msg.sender) and a minimum output at or above the quote
 // less the requested slippage; no partial fill. Other selectors (unoswap*, clipperSwap*, ...) name their output token
 // or recipient only through pool data this tool can't check, so they are refused as unprovable (compatibility=true asks
@@ -447,12 +448,23 @@ export async function handleAggregatorTool(name, args) {
             const signature = String(args.signature);
             const signingScheme = String(args.signingScheme ?? 'eip712');
             const body = { ...order, signature, signingScheme };
-            const res = await fetch(`${COW_API_BASE}/${cowNet}/api/v1/orders`, {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify(body),
-            });
-            const text = await res.text();
+            // 15s for the whole answer, of which at most 64 KiB is read.
+            const signal = AbortSignal.timeout(15_000);
+            let res;
+            let text;
+            try {
+                res = await fetch(`${COW_API_BASE}/${cowNet}/api/v1/orders`, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify(body),
+                    signal,
+                });
+                text = await readBounded(res, 64 * 1024, signal);
+            }
+            catch (e) {
+                const why = signal.aborted ? 'timed out after 15s' : (e?.message ?? e);
+                return { content: [{ type: 'text', text: `CoW Protocol /orders: no usable answer${res ? ` (HTTP ${res.status})` : ''}: ${why}. The order may still have been accepted; check your orders at https://explorer.cow.fi before submitting it again.` }] };
+            }
             // CoW returns the order UID as a quoted string on success
             let uid = null;
             try {

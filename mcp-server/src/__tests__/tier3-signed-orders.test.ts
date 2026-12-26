@@ -368,7 +368,7 @@ describe('Polymarket handler smoke', () => {
     expect(r.content[0].text).toContain('POLY_CLOB_API_KEY');
   });
 
-  it('expiration and order type are fixed at payload time and cannot change after signing (H097-csf_97e65fe5)', async () => {
+  it('expiration and order type are fixed at payload time and cannot change after signing', async () => {
     const base = { maker: '0x1111111111111111111111111111111111111111', tokenId: '12345', side: 'BUY', price: '0.42', size: '100', acknowledgeMainnet: true };
     let spy = mockBook();
     const expirationSec = Math.floor(Date.now() / 1000) + 3600;

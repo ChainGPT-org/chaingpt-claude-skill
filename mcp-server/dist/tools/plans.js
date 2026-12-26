@@ -25,7 +25,7 @@ const MAX_PLANS = 500;
 const MAX_PLAN_FILE_BYTES = 1024 * 1024; // on-disk file incl. execution journal: every write is held to it, larger files are never parsed
 const MAX_DIR_BYTES = 64 * 1024 * 1024; // every file in the plan directory together
 const MAX_JOURNAL_FIELD = 1024; // mark_step txHash / note, in characters
-// C10 row 723: every full read is preceded by a size check. An oversized plan stays on disk exactly as it is (never
+// Every full read is preceded by a size check. An oversized plan stays on disk exactly as it is (never
 // parsed, rewritten or removed by these tools); the user moves or deletes it by hand.
 async function readPlanText(path) {
     const { size } = await stat(path);
@@ -35,7 +35,7 @@ async function readPlanText(path) {
     return readFile(path, 'utf8');
 }
 const oversized = (e) => (e?.oversized ? ` ${e.message}` : '');
-// C10 row 723: the final serialized plan (journal included) and the whole plan directory are bounded on every write.
+// The final serialized plan (journal included) and the whole plan directory are bounded on every write.
 async function writePlan(path, plan) {
     const bytes = Buffer.byteLength(JSON.stringify(plan));
     if (bytes > MAX_PLAN_FILE_BYTES)
