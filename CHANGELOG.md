@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.27.1] - 2026-12-28
+### Changed
+- Update @chaingpt/nft to 0.1.5. After updating the plugin, rerun `npm ci --omit=dev --ignore-scripts` in `mcp-server`. (#150)
+
 ## [1.27.0] - 2026-12-12
 ### Security
 - 1inch `swap_tx` decodes the router calldata and accepts only the v6 generic `swap()`, bound to the requested source and destination tokens, amount and recipient (the wallet, or 0 for the sender). `srcReceiver` must be the executor the call hands control to, `flags` must be 0, and the minimum output must be at least the quote less slippage. Other router methods (`unoswap*`, `clipperSwap` and so on) are refused as unprovable. The output shows the decoded minimum, receivers and executor, and notes that the minimum is checked against 1inch's own quote. (#148)
