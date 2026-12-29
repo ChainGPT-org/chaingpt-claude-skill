@@ -67,7 +67,7 @@ describe('Jupiter canonical Swap V1 host', () => {
     vi.stubEnv('JUPITER_API_KEY', 'fixture-jupiter-key');
     const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response({ inputMint: sol, outputMint: sol, inAmount: '1000000000', outAmount: '1' })).mockResolvedValueOnce(response({ swapTransaction: 'unsigned-fixture' }));
     // The fixture is not a real transaction, so the decoded-transaction check refuses to return it.
-    await expect(handleDexTool('chaingpt_dex_jupiter_build_swap_tx', { inputMint: sol, outputMint: sol, amountIn: '1', userPublicKey: sol, acknowledgeMainnet: true }))
+    await expect(handleDexTool('chaingpt_dex_jupiter_build_swap_tx', { inputMint: sol, outputMint: sol, amountIn: '1', userPublicKey: sol, minAmountOut: '1', acknowledgeMainnet: true }))
       .rejects.toThrow(/could not be decoded/);
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(fetch.mock.calls[1][0]).toBe('https://api.jup.ag/swap/v1/swap');

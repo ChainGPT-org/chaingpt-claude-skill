@@ -186,10 +186,10 @@ export async function handleStrategyTool(
       // chaingpt_dex_* / aggregators tools.
       if (network.toLowerCase() === 'solana') {
         lines.push(`  chaingpt_dex_jupiter_quote outputMint=${outToken} amountIn=<per-buy-converted>`);
-        lines.push(`  chaingpt_dex_jupiter_build_swap_tx ... acknowledgeMainnet=true`);
+        lines.push(`  chaingpt_dex_jupiter_build_swap_tx ... minAmountOut=<from chaingpt_research_token, not the quote> acknowledgeMainnet=true`);
       } else {
         lines.push(`  chaingpt_dex_quote network=${network} ... amountIn=<per-buy-usd-converted-to-quote>`);
-        lines.push(`  chaingpt_dex_build_swap_tx ... acknowledgeMainnet=true`);
+        lines.push(`  chaingpt_dex_build_swap_tx ... minAmountOut=<from chaingpt_research_token, not the quote> acknowledgeMainnet=true`);
       }
 
       // Machine-readable plan for scheduled execution: save it with
@@ -266,7 +266,7 @@ export async function handleStrategyTool(
       } else if (venue === 'polymarket') {
         lines.push('  chaingpt_pm_place_order_payload (one per level) with side + price + size');
       } else {
-        lines.push('  chaingpt_dex_build_swap_tx (one per level — spot DEXes do market not limit; use price as the slippage anchor)');
+        lines.push('  chaingpt_dex_build_swap_tx (one per level — spot DEXes do market not limit; work minAmountOut out from the level price)');
       }
       return { content: [{ type: 'text', text: lines.join('\n') }] };
     }
@@ -364,7 +364,7 @@ export async function handleStrategyTool(
         `  per-trade-usd = min(${formatUsd(budget / maxTrades)}, mirror size × your-position-as-pct-of-target)`,
         '',
         'Step 5 — execute (custody-free):',
-        `  chaingpt_dex_build_swap_tx network=${chain} ... acknowledgeMainnet=true`,
+        `  chaingpt_dex_build_swap_tx network=${chain} ... minAmountOut=<from chaingpt_research_token, not the quote> acknowledgeMainnet=true`,
         '',
         'Strategy caveats:',
         '  - You will always lag the target by some delay; large trades by the target may have already moved price.',

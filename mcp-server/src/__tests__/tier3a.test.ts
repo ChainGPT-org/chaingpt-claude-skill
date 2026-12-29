@@ -232,9 +232,9 @@ function mockOpenOceanSwap(over: Record<string, unknown> = {}) {
   } : { jsonrpc: '2.0', id: 1, result: '0x' + '6'.padStart(64, '0') }), { status: 200, headers: { 'content-type': 'application/json' } }));
 }
 
-const buildEthToUsdc = () => handleDexTool('chaingpt_dex_build_swap_tx', {
+const buildEthToUsdc = (minAmountOut = '1') => handleDexTool('chaingpt_dex_build_swap_tx', {
   network: 'ethereum', inToken: '0x0000000000000000000000000000000000000000', outToken: USDC,
-  amountIn: '0.1', account: ACCOUNT, gasPriceGwei: 30, acknowledgeMainnet: true,
+  amountIn: '0.1', account: ACCOUNT, gasPriceGwei: 30, minAmountOut, acknowledgeMainnet: true,
 });
 
 describe('OpenOcean swap tx is checked against the request', () => {
@@ -277,10 +277,19 @@ describe('OpenOcean swap tx is checked against the request', () => {
     });
   }
 
+  it("refuses a minimum below the caller's own, even when quote and calldata fall together", async () => {
+    mockOpenOceanSwap({ outAmount: '10', minOutAmount: '9', data: ooSwapCalldata({ minReturnAmount: 9n }) });
+    await expect(buildEthToUsdc('346000000')).rejects.toThrow(/less than your minAmountOut/);
+    mockOpenOceanSwap();
+    expect((await buildEthToUsdc('346500000')).content[0].text).toContain('Your minimum:    346.5 USDC');
+    mockOpenOceanSwap();
+    await expect(buildEthToUsdc('346500001')).rejects.toThrow(/less than your minAmountOut/);
+  });
+
   it('accepts the claim flag, and only it, for a token input', async () => {
     const build = (flags: bigint) => {
       mockOpenOceanSwap({ outAmount: '100000000000000000', value: '0', data: ooSwapCalldata({ srcToken: USDC, dstToken: ETH, amount: 350000000n, minReturnAmount: 99000000000000000n, flags }) });
-      return handleDexTool('chaingpt_dex_build_swap_tx', { network: 'ethereum', inToken: USDC, outToken: ETH, amountIn: '350', account: ACCOUNT, gasPriceGwei: 30, acknowledgeMainnet: true });
+      return handleDexTool('chaingpt_dex_build_swap_tx', { network: 'ethereum', inToken: USDC, outToken: ETH, amountIn: '350', account: ACCOUNT, gasPriceGwei: 30, minAmountOut: '1', acknowledgeMainnet: true });
     };
     expect((await build(2n)).content[0].text).toContain('Unsigned transaction');
     for (const flags of [0n, 1n, 3n, 6n]) await expect(build(flags)).rejects.toThrow(/refusing to build it/);
@@ -354,7 +363,7 @@ describe('OpenOcean swap tx is checked against the request', () => {
   it('refuses to build a swap without a real account', async () => {
     await expect(handleDexTool('chaingpt_dex_build_swap_tx', {
       network: 'ethereum', inToken: '0x0000000000000000000000000000000000000000', outToken: USDC,
-      amountIn: '0.1', gasPriceGwei: 30, acknowledgeMainnet: true,
+      amountIn: '0.1', gasPriceGwei: 30, minAmountOut: '1', acknowledgeMainnet: true,
     })).rejects.toThrow(/account must be/);
   });
 });
@@ -410,8 +419,8 @@ function mockJupiter(swapTransaction: string, quote: Record<string, unknown> = {
 describe('Jupiter swap tx is checked against the request', () => {
   beforeEach(() => vi.restoreAllMocks());
   const user = Keypair.generate().publicKey;
-  const build = () => handleDexTool('chaingpt_dex_jupiter_build_swap_tx', {
-    userPublicKey: user.toBase58(), inputMint: WSOL, outputMint: SOL_USDC, amountIn: '1', acknowledgeMainnet: true,
+  const build = (minAmountOut = '1') => handleDexTool('chaingpt_dex_jupiter_build_swap_tx', {
+    userPublicKey: user.toBase58(), inputMint: WSOL, outputMint: SOL_USDC, amountIn: '1', minAmountOut, acknowledgeMainnet: true,
   });
 
   it('returns a wrap + route + unwrap transaction for the user', async () => {
@@ -435,6 +444,15 @@ describe('Jupiter swap tx is checked against the request', () => {
       await expect(build()).rejects.toThrow(/Jupiter swap transaction refused/);
     });
   }
+
+  it("refuses a route that guarantees less than the caller's minimum, even when quote and route fall together", async () => {
+    mockJupiter(jupiterSwapTx(user, { quotedOut: 10n }), { outAmount: '10' });
+    await expect(build('179000000')).rejects.toThrow(/less than your minAmountOut/);
+    mockJupiter(jupiterSwapTx(user)); // 180000000 less 0.5% is 179100000
+    expect((await build('179100000')).content[0].text).toContain('Your minimum:    179100000 raw units');
+    mockJupiter(jupiterSwapTx(user));
+    await expect(build('179100001')).rejects.toThrow(/less than your minAmountOut/);
+  });
 
   it('refuses a quote for other mints or another amount', async () => {
     mockJupiter(jupiterSwapTx(user), { outputMint: WSOL });
