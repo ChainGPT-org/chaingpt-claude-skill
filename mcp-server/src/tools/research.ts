@@ -54,7 +54,8 @@ export const researchTools: Tool[] = [
           type: 'string',
           description:
             'Either a contract address (0x… on EVM, base58 on Solana) or a token symbol like "WIF" or "CGPT". ' +
-            'Prefer the address: several tokens can share a symbol. Only a price of this very token is shown.',
+            'For a swap, ask by address and chain: several tokens can share a symbol, and the same address can be another ' +
+            'token on another chain. ETH, BTC, BNB, POL and AVAX also find their wrapped tokens.',
         },
         chain: {
           type: 'string',
