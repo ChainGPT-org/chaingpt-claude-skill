@@ -92,6 +92,20 @@ describe('chaingpt_x402_fetch', () => {
     expect(t).toMatch(/paymentId: 0x[0-9a-f]{64}/);
   });
 
+  it('lists the payment options and builds the chosen one', async () => {
+    const cheap = { ...CHALLENGE.accepts[0], maxAmountRequired: '5000', payTo: '0x' + '4'.repeat(40) };
+    const ask = async (over: object) => {
+      mockFetch(402, JSON.stringify({ ...CHALLENGE, accepts: [CHALLENGE.accepts[0], cheap] }));
+      return (await handleX402Tool('chaingpt_x402_fetch', { url: 'https://api.example.com/v1/report', ...over })).content[0].text;
+    };
+    expect(await ask({})).toMatch(/Option: +0 of these[^]*\[1\] \["exact","base","5000",/);
+    expect(await ask({ from: PAYER, maxAtomicAmount: '5000' })).toMatch(/exceeds maxAtomicAmount 5000/);
+    const t = await ask({ from: PAYER, maxAtomicAmount: '5000', option: 1 });
+    expect(t).toMatch(/paymentId: 0x[0-9a-f]{64}/);
+    expect(t).toContain(`"to": "${cheap.payTo}"`);
+    for (const option of [2, -1, 0.5, '1']) expect(await ask({ from: PAYER, maxAtomicAmount: '10000', option })).toMatch(/option must be a number from 0 to 1/);
+  });
+
   it('an old-style header is refused, not sent', async () => {
     const r = await handleX402Tool('chaingpt_x402_fetch', { url: 'https://api.example.com/v1/report', xPaymentHeader: 'BASE64HEADER' });
     expect(r.content[0].text).toMatch(/no longer accepted/);

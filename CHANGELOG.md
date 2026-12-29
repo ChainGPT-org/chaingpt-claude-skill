@@ -6,6 +6,7 @@
 - `chaingpt_x402_fetch` completes a payment with `paymentId` and `signature` instead of `xPaymentHeader`, and `chaingpt_x402_build_payment` is a preview that takes no signature.
 
 ### Added
+- `chaingpt_x402_fetch` lists all payment options of a server and takes `option` to choose one.
 - The 1inch, CoW, OpenOcean and Jupiter builders compare the quote with DexScreener's prices and refuse one more than 5% below them.
 
 ## [1.27.1] - 2026-12-28

@@ -1,6 +1,14 @@
 import { jsonRpcFallback } from './http.js';
 import { toEventSelector } from 'viem';
-const byHost = (rpcs) => new Map(rpcs.map((url) => [new URL(url).hostname.toLowerCase(), url]));
+/** Every address of a host, in the order given: they stand in for each other, but count as one host. */
+function byHost(rpcs) {
+    const hosts = new Map();
+    for (const url of rpcs) {
+        const host = new URL(url).hostname.toLowerCase();
+        hosts.set(host, [...(hosts.get(host) ?? []), url]);
+    }
+    return hosts;
+}
 /** Without two hosts a hold could never be released, so nothing is signed there in the first place. */
 export const canConfirm = (rpcs) => byHost(rpcs).size >= 2;
 /**
@@ -12,7 +20,7 @@ async function agreed(rpcs, proof) {
     const hosts = byHost(rpcs);
     if (hosts.size < 2)
         return false;
-    const answers = (await Promise.all([...hosts.values()].map((url) => proof([url]).catch(() => null)))).filter((h) => h !== null);
+    const answers = (await Promise.all([...hosts.values()].map((urls) => proof(urls).catch(() => null)))).filter((h) => h !== null);
     return answers.length >= 2 && new Set(answers).size === 1;
 }
 export async function finalizedEvmReceipt(rpcs, hash) {

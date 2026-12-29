@@ -91,6 +91,7 @@ export const x402Tools: Tool[] = [
         body: { type: 'string', description: 'Request body for POST (sent as application/json).' },
         from: { type: 'string', description: "Payer address (0x…). Enables building the unsigned typed data on a 402." },
         maxAtomicAmount: { type: 'string', pattern: '^[0-9]+$', description: 'Your budget in atomic token units. Required to build a payment for a 402: a price above it is refused.' },
+        option: { type: 'integer', minimum: 0, description: 'Which payment option of the 402 answer to use, by its number in the list. Default: the first one that can be paid here.' },
         paymentId: { type: 'string', pattern: '^0x[0-9a-fA-F]{64}$', description: 'From the 402 answer of this tool. With signature, completes the paid request.' },
         signature: { type: 'string', pattern: '^0x[0-9a-fA-F]+$', description: 'Signature of the typed data from the 402 answer. Sends the payment to the same url, method and body, once.' },
         maxBodyChars: { type: 'number', description: 'Truncate the response body in the output. Default 4000.', default: 4000 },
@@ -259,8 +260,10 @@ async function handleX402Fetch(args: any): Promise<string> {
   if (accepts.length === 0) {
     return `HTTP 402 from ${url} with no \`accepts\` entries — the server's x402 challenge is malformed.`;
   }
-  // Prefer an exact-scheme entry on a network we know how to price.
-  const req = accepts.find((r) => r.scheme === 'exact' && X402_NETWORK_CHAINID[r.network] !== undefined) ?? accepts[0];
+  // The caller's choice from the server's own list; otherwise an exact-scheme entry on a network we know how to price.
+  const chosen = args.option === undefined ? undefined : Number.isInteger(args.option) ? accepts[args.option] : undefined;
+  if (args.option !== undefined && !chosen) throw new Error(`option must be a number from 0 to ${accepts.length - 1}, as listed in the 402 answer.`);
+  const req = chosen ?? accepts.find((r) => r.scheme === 'exact' && X402_NETWORK_CHAINID[r.network] !== undefined) ?? accepts[0];
 
   const lines: string[] = [];
   lines.push(`HTTP 402 Payment Required — ${url}`);
@@ -269,6 +272,10 @@ async function handleX402Fetch(args: any): Promise<string> {
   lines.push(`Price:     ${req.maxAmountRequired} atomic units of ${req.asset}`);
   lines.push(`Pay to:    ${req.payTo}`);
   lines.push(`Valid for: ${req.maxTimeoutSeconds ?? 600}s`);
+  if (accepts.length > 1) {
+    lines.push(`Option:    ${accepts.indexOf(req)} of these; pass option=<number> for another one:`);
+    accepts.forEach((r, i) => lines.push(`  [${i}] ${JSON.stringify([r?.scheme, r?.network, r?.maxAmountRequired, r?.asset, r?.payTo])}`));
+  }
   lines.push('');
 
   if (!args.from) {

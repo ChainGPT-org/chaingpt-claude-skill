@@ -44,6 +44,7 @@ describe('ERC-4337 finality binds the reserved operation', () => {
     ['one host only', { 'a.invalid': '0xaaa' }, false],
     ['one host under two addresses', { 'a.invalid': '0xaaa', 'a.invalid/second': '0xaaa' }, false],
     ['the second host has no proof', { 'a.invalid': '0xaaa', 'b.invalid': null }, false],
+    ['two hosts agree, one of them has a dead second address', { 'a.invalid/up': '0xaaa', 'b.invalid': '0xaaa', 'a.invalid/down': null }, true],
     ['two hosts agree', { 'a.invalid': '0xaaa', 'b.invalid': '0xaaa' }, true],
     ['two agree, a third is behind', { 'a.invalid': null, 'b.invalid': '0xaaa', 'c.invalid': '0xaaa' }, true],
     ['a third host names another block', { 'a.invalid': '0xaaa', 'b.invalid': '0xaaa', 'c.invalid': '0xbbb' }, false],
@@ -53,9 +54,9 @@ describe('ERC-4337 finality binds the reserved operation', () => {
     const operation = '0x' + 'ab'.repeat(32), entryPoint = '0x' + '11'.repeat(20);
     const topics = [toEventSelector('UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)'), operation];
     vi.spyOn(http, 'jsonRpcFallback').mockImplementation(async (urls, method, params) => {
-      expect(urls).toHaveLength(1); // each host answers for itself, never one in another's place
-      const block = says[urls[0].slice('https://'.length)];
-      if (block === null) throw new Error('no answer');
+      expect(new Set(urls.map((url) => new URL(url).hostname)).size).toBe(1); // each host answers for itself, never one in another's place
+      const block = urls.map((url) => says[url.slice('https://'.length)]).find((answer) => answer !== null);
+      if (block === undefined) throw new Error('no answer');
       if (method === 'eth_getTransactionReceipt') return { transactionHash: '0xtx', blockNumber: '0x2', blockHash: block, logs: [{ address: entryPoint, topics }] } as any;
       return (params?.[0] === 'finalized' ? { number: '0x3' } : { hash: block }) as any;
     });

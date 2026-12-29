@@ -29,7 +29,7 @@ signed payment to the URL that asked for it, once; it never holds a key.
 
 Fast path — one tool drives the loop:
 
-1. `chaingpt_x402_fetch url=<resource> from=<payer> maxAtomicAmount=<budget>` → on 402 you get the decoded price/payee AND, if the price is within budget, the unsigned EIP-3009 typed data. Confirm the price with the user before setting the budget.
+1. `chaingpt_x402_fetch url=<resource> from=<payer> maxAtomicAmount=<budget>` → on 402 you get the decoded price/payee AND, if the price is within budget, the unsigned EIP-3009 typed data. Confirm the price with the user before setting the budget. If the server offers several ways to pay, they are listed by number: pass `option=<number>` for another one.
 2. Sign the typed data in the payer's wallet.
 3. `chaingpt_x402_fetch url=<same resource> paymentId=<from step 1> signature=0x…` → the paid response.
 

@@ -32,6 +32,14 @@ describe('second price', () => {
     await expect(check(1n)).rejects.toThrow(/refusing to build it/);
   });
 
+  it('accepts exactly 5% either way', async () => {
+    use({ [USDC]: [pool(USDC, 1)], [WETH]: [pool(WETH, 1)] }, { [USDC]: 6, [WETH]: 6 });
+    await expect(check(950_209n, { amountIn: 1_000_220n })).resolves.toMatch(/^Second price: .*5\.0% below/);
+    await expect(check(950_208n, { amountIn: 1_000_220n })).rejects.toThrow(/refusing to build it/);
+    await expect(check(1_050_231n, { amountIn: 1_000_220n })).resolves.toMatch(/^Second price: .*5\.0% above/);
+    await expect(check(1_050_232n, { amountIn: 1_000_220n })).resolves.toMatch(/WARNING: this quote is 5\.0% above/);
+  });
+
   it('warns about a quote more than 5% above, because then the second price may be the wrong one', async () => {
     use(fair);
     await expect(check(52_510_000_000_000_000n)).resolves.toMatch(/WARNING: this quote is 5\.0% above .*your own minimum \(minAmountOut, 7 base units\)/);

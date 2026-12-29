@@ -4,6 +4,7 @@ import { httpJson, jsonRpcFallback } from './http.js';
 // A swap provider's answer holds both its quote and the transaction. This compares the quote with a price that
 // doesn't come from that provider.
 const MAX_APART = 0.05; // a quote further below the second price is refused, one further above it gets a warning
+const ROUNDING = 1e-9; // exactly 5% is still accepted, however the division rounds
 const MIN_USD = 10_000; // a pool counts only with this much trading in 24 hours, and this much in it
 const NATIVE = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
 // The native coin is listed under its wrapped token.
@@ -65,10 +66,10 @@ export async function checkSecondPrice(swap) {
         return `⚠ WARNING: there is no second price for this swap (no answer from DexScreener or the chain, too little trading, or prices that disagree). ${onlyYours}`;
     }
     const difference = `${Math.abs((quoted / expected - 1) * 100).toFixed(1)}% ${quoted < expected ? 'below' : 'above'}`;
-    if (quoted < expected * (1 - MAX_APART)) {
+    if (quoted / expected < 1 - MAX_APART - ROUNDING) {
         throw new Error(`${provider} quotes ${quoted} of the output token, ${difference} the ${expected.toPrecision(6)} that DexScreener's prices give (at most ${MAX_APART * 100}% below is accepted); refusing to build it.`);
     }
-    if (quoted > expected * (1 + MAX_APART)) {
+    if (quoted / expected > 1 + MAX_APART + ROUNDING) {
         return `⚠ WARNING: this quote is ${difference} what DexScreener's prices give, so one of the two is wrong. ${onlyYours}`;
     }
     return `Second price:    ${expected.toPrecision(6)} expected from DexScreener's prices; this quote is ${difference} that.`;

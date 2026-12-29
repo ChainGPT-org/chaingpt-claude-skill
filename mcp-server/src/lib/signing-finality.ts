@@ -1,7 +1,15 @@
 import { jsonRpcFallback } from './http.js';
 import { toEventSelector } from 'viem';
 type Proof = (rpc: string[]) => Promise<string | null>; // the block hash one node vouches for, or null
-const byHost = (rpcs: string[]) => new Map(rpcs.map((url) => [new URL(url).hostname.toLowerCase(), url]));
+/** Every address of a host, in the order given: they stand in for each other, but count as one host. */
+function byHost(rpcs: string[]): Map<string, string[]> {
+  const hosts = new Map<string, string[]>();
+  for (const url of rpcs) {
+    const host = new URL(url).hostname.toLowerCase();
+    hosts.set(host, [...(hosts.get(host) ?? []), url]);
+  }
+  return hosts;
+}
 /** Without two hosts a hold could never be released, so nothing is signed there in the first place. */
 export const canConfirm = (rpcs: string[]): boolean => byHost(rpcs).size >= 2;
 /**
@@ -12,7 +20,7 @@ export const canConfirm = (rpcs: string[]): boolean => byHost(rpcs).size >= 2;
 async function agreed(rpcs: string[], proof: Proof): Promise<boolean> {
   const hosts = byHost(rpcs);
   if (hosts.size < 2) return false;
-  const answers = (await Promise.all([...hosts.values()].map((url) => proof([url]).catch(() => null)))).filter((h) => h !== null);
+  const answers = (await Promise.all([...hosts.values()].map((urls) => proof(urls).catch(() => null)))).filter((h) => h !== null);
   return answers.length >= 2 && new Set(answers).size === 1;
 }
 
