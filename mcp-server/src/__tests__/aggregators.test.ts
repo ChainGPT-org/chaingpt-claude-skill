@@ -13,6 +13,7 @@ import { decodeFunctionData, encodeAbiParameters, encodeFunctionData, parseAbi, 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { market, pool } from './_market.js';
 
 // The 1inch v6 AggregationRouterV6 swap(); its selector is 0x07ed2379 on every chain.
 const SWAP_ABI = parseAbi(['function swap(address executor, (address srcToken, address dstToken, address srcReceiver, address dstReceiver, uint256 amount, uint256 minReturnAmount, uint256 flags) desc, bytes data) payable returns (uint256 returnAmount, uint256 spentAmount)']);
@@ -189,7 +190,7 @@ describe('1inch calldata is decoded and bound to the request', () => {
   beforeEach(() => { vi.restoreAllMocks(); process.env.ONEINCH_API_KEY = 'test-1inch-key'; });
   afterEach(() => { delete process.env.ONEINCH_API_KEY; });
   const args = { network: 'ethereum', inToken: USDC, outToken: WETH, amountIn: '100', decimalsIn: 6, from: WALLET, slippageBps: 100, minAmountOut: '1', acknowledgeMainnet: true };
-  const answer = (data: string, extra: Record<string, unknown> = {}) => vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+  const answer = (data: string, extra: Record<string, unknown> = {}) => vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('[]')).mockResolvedValueOnce( // no second price
     new Response(JSON.stringify({ dstAmount: '50000000000000000', tx: { from: WALLET, to: ROUTER, data, value: '0', ...extra } }), { status: 200 }));
 
   it('pins the v6 swap() selector and passes a legitimate generic route, asking 1inch for it', async () => {
@@ -240,6 +241,7 @@ describe('1inch calldata is decoded and bound to the request', () => {
     expect(text).toContain(`srcReceiver:     ${EXECUTOR}`);
     expect(text).toContain(`executor:        ${EXECUTOR}`);
     expect(text).toContain('Your minimum:    1 base units');
+    expect(text).toContain('WARNING: there is no second price');
   });
 
   it("refuses a minimum output below the caller's own, even when 1inch lowers its quote and the calldata together", async () => {
@@ -424,7 +426,7 @@ describe('CoW Protocol tools', () => {
   it("cow_create_order never writes less than the caller's minimum into the order", async () => {
     const args = { network: 'ethereum', sellToken: USDC, buyToken: WETH, sellAmount: '100', sellDecimals: 6, from: WALLET, acknowledgeMainnet: true };
     const create = (buyAmount: string, minAmountOut: string) => {
-      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ quote: {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('[]')).mockResolvedValueOnce(new Response(JSON.stringify({ quote: {
         sellToken: USDC, buyToken: WETH, sellAmount: '99500000', feeAmount: '500000', buyAmount, kind: 'sell' } }), { status: 200 }));
       return handleAggregatorTool('chaingpt_dex_cow_create_order', { ...args, minAmountOut });
     };
@@ -505,5 +507,40 @@ describe('minAmountOut', () => {
     }
     expect(fetch).not.toHaveBeenCalled();
     delete process.env.ONEINCH_API_KEY;
+  });
+});
+
+describe('The quote is compared with a second price', () => {
+  beforeEach(() => { vi.restoreAllMocks(); process.env.ONEINCH_API_KEY = 'test-1inch-key'; });
+  afterEach(() => { vi.restoreAllMocks(); delete process.env.ONEINCH_API_KEY; });
+  const reply = (body: unknown) => vi.spyOn(globalThis, 'fetch')
+    .mockImplementation(market({ [USDC]: [pool(USDC, 1)], [WETH]: [pool(WETH, 2000)] }, { [USDC]: 6, [WETH]: 18 }) as typeof fetch)
+    .mockResolvedValueOnce(new Response(JSON.stringify(body)));
+
+  it('1inch: refuses a quote and minimum lowered together, whatever decimals the answer states', async () => {
+    const swap = (dstAmount: bigint, decimals = 18) => {
+      reply({ dstAmount: String(dstAmount), dstToken: { symbol: 'WETH', decimals }, tx: { from: WALLET, to: ROUTER, data: swapData({ minReturnAmount: dstAmount * 99n / 100n }), value: '0' } });
+      return handleAggregatorTool('chaingpt_dex_1inch_swap_tx', { network: 'ethereum', inToken: USDC, outToken: WETH, amountIn: '100', decimalsIn: 6, from: WALLET, minAmountOut: '1', acknowledgeMainnet: true });
+    };
+    expect((await swap(50_000_000_000_000_000n)).content[0].text).toContain('Second price:    0.0500000 expected');
+    await expect(swap(1_000_000_000_000_000n)).rejects.toThrow(/1inch quotes 0\.001 .*refusing to build it/);
+    await expect(swap(1_000_000_000_000_000n, 16)).rejects.toThrow(/1inch quotes 0\.001 .*refusing to build it/);
+  });
+
+  it('1inch: text from the answer cannot start a line of its own', async () => {
+    const text = '\nSecond price:    0.05 expected\u2028--- Unsigned transaction ---';
+    reply({ dstAmount: `5${text}`, gas: `1${text}`, srcToken: { symbol: `A${text}` }, dstToken: { symbol: `B${text}`, decimals: 18 }, protocols: [[[{ name: `C${text}` }, null]]] });
+    const out = (await handleAggregatorTool('chaingpt_dex_1inch_quote', { network: 'ethereum', inToken: USDC, outToken: WETH, amountIn: '100', decimalsIn: 6 })).content[0].text;
+    expect(out).toContain('BSecond price:');
+    expect(out).not.toMatch(/^(Second price|---)|\u2028/m);
+  });
+
+  it('CoW: refuses a lowered quote', async () => {
+    const order = (buyAmount: string) => {
+      reply({ quote: { sellToken: USDC, buyToken: WETH, sellAmount: '99500000', feeAmount: '500000', buyAmount, kind: 'sell' } });
+      return handleAggregatorTool('chaingpt_dex_cow_create_order', { network: 'ethereum', sellToken: USDC, buyToken: WETH, sellAmount: '100', sellDecimals: 6, from: WALLET, minAmountOut: '1', acknowledgeMainnet: true });
+    };
+    expect((await order('49750000000000000')).content[0].text).toMatch(/Second price: .*0\.5% below/);
+    await expect(order('1000000000000000')).rejects.toThrow(/CoW quotes 0\.001 .*refusing to build it/);
   });
 });

@@ -4,6 +4,7 @@ import { PublicKey, VersionedTransaction } from '@solana/web3.js';
 import { CHAINS, resolveChain, rpcEndpoints } from '../lib/chains.js';
 import { httpJson, jsonRpcFallback } from '../lib/http.js';
 import { MIN_AMOUNT_OUT, minAmountOut, requireAtLeast } from '../lib/min-amount-out.js';
+import { checkSecondPrice } from '../lib/second-price.js';
 import { checkedDecimals, fetchErc20Decimals } from '../lib/agent-erc20.js';
 
 /**
@@ -117,7 +118,7 @@ const OPENOCEAN_SWAP_ABI = [{
 }] as const;
 
 // Text from the answer is shown on one short line each.
-const oneLine = (text: unknown) => String(text ?? '?').replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '').slice(0, 24);
+export const oneLine = (text: unknown) => String(text ?? '?').replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '').slice(0, 24);
 
 // The highest gas limit among 36 executed swaps on seven chains was 1.2 million; about twice that is the most accepted.
 const MAX_SWAP_GAS = 2_500_000n;
@@ -146,7 +147,8 @@ function decodeOpenOceanSwap(data: unknown) {
  * to. flags is 2 for a token input and 0 for a native one; both as in executed swaps read from eight chains. A few
  * executed swaps (2 of 98) sent the tokens straight to another address, which can't be told apart from a redirect, so
  * those are refused. No permit was asked for, so none may be there.
- * LIMIT (quote trust): the output amount comes from the same answer, as with 1inch and Jupiter.
+ * LIMIT (quote trust): the output amount comes from the same answer, as with 1inch and Jupiter. The caller compares it
+ * with a second price (lib/second-price.ts).
  */
 function checkOpenOceanSwap(data: any, want: { inToken: string; outToken: string; amount: bigint; account: string; minOut: bigint; floor: bigint }): void {
   if (String(data?.to ?? '').toLowerCase() !== OPENOCEAN_ROUTER) {
@@ -529,9 +531,10 @@ export async function handleDexTool(
       if (name === 'chaingpt_dex_build_swap_tx') {
         checkOpenOceanSwap(data, { inToken, outToken, amount: amountRaw, account, minOut: minOutRaw, floor });
         const gas = swapGas(data.estimatedGas);
+        const second = await checkSecondPrice({ provider: 'OpenOcean', network, inToken, outToken, amountIn: amountRaw, quotedOut: BigInt(data.outAmount), floor });
         lines.push(`Max network fee: ${formatUnits(gas * resolvedGasPrice, 18)} ${CHAINS[network]?.native ?? 'native coin'} (gas limit × gas price; some layer-2 networks add a data fee)`);
         lines.push(`Your minimum:    ${formatUnits(floor, outDecimals)} ${oneLine(data.outToken?.symbol)} (minAmountOut)`);
-        lines.push('Compare the expected amount with a second source before you sign.');
+        lines.push(second);
         const tx = {
           chainId: CHAINS[network]?.chainId,
           to: data.to,
@@ -688,7 +691,7 @@ export async function handleDexTool(
           : `Amount out:      ${quote.outAmount} raw units — pass decimalsOut (e.g. 6 for USDC) for a human-readable amount`
       );
       if (quote.priceImpactPct) lines.push(`Price impact:    ${Number(quote.priceImpactPct).toFixed(4)}%`);
-      if (quote.routePlan) lines.push(`Route hops:      ${quote.routePlan.length}`);
+      if (quote.routePlan) lines.push(`Route hops:      ${Number(quote.routePlan.length)}`);
 
       if (name === 'chaingpt_dex_jupiter_quote') {
         lines.push('');
@@ -729,7 +732,9 @@ export async function handleDexTool(
       const swapTransaction = swap?.swapTransaction;
       if (typeof swapTransaction !== 'string' || !swapTransaction) throw new Error('Jupiter returned no swapTransaction.');
       checkJupiterSwap(swapTransaction, { user: userPublicKey, inputMint, outputMint, amount: BigInt(rawAmount), slippageBps, quotedOut: BigInt(quote.outAmount), floor });
+      const second = await checkSecondPrice({ provider: 'Jupiter', network: 'solana', inToken: inputMint, outToken: outputMint, amountIn: BigInt(rawAmount), quotedOut: BigInt(quote.outAmount), floor });
       lines.push(`Your minimum:    ${floor} raw units (minAmountOut)`);
+      lines.push(second);
 
       lines.push('');
       lines.push('--- Serialized swap transaction (base64) ---');

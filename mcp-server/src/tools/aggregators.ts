@@ -5,6 +5,8 @@ import { httpJson } from '../lib/http.js';
 import { readBounded } from '../lib/public-url.js';
 import { maxSwapSlippageBps } from '../lib/agent-policy.js';
 import { MIN_AMOUNT_OUT, minAmountOut, requireAtLeast } from '../lib/min-amount-out.js';
+import { checkSecondPrice } from '../lib/second-price.js';
+import { oneLine } from './dex.js';
 
 /**
  * Tier-6.2 alternative DEX aggregators: 1inch v6 + CoW Protocol.
@@ -59,7 +61,8 @@ function oneinchHeaders(key: string): Record<string, string> {
 // The source tokens go to srcReceiver, which must be the executor the same call hands control to (as in every recorded
 // live v6 swap, test fixtures): a different srcReceiver would send the user's tokens elsewhere. flags must be 0, the only
 // value 1inch sets in the recorded swaps (bit 0 is partial fill, bit 1 extra ETH; any other bit is unknown here).
-// The quote is in the same 1inch answer, so the minimum output must also reach the caller's own minAmountOut.
+// The quote is in the same 1inch answer, so the minimum output must also reach the caller's own minAmountOut, and the
+// quote is compared with a second price (lib/second-price.ts).
 const ONEINCH_SWAP_ABI = parseAbi([
   'function swap(address executor, (address srcToken, address dstToken, address srcReceiver, address dstReceiver, uint256 amount, uint256 minReturnAmount, uint256 flags) desc, bytes data) payable returns (uint256 returnAmount, uint256 spentAmount)',
 ]);
@@ -191,7 +194,7 @@ function formatAmount(raw: string, decimals: number, decimalsToShow = 4): string
     const fracStr = frac.toString().padStart(decimals, '0').slice(0, decimalsToShow);
     return `${whole}.${fracStr}`;
   } catch {
-    return raw;
+    return /^\d+$/.test(raw) ? raw : '?';
   }
 }
 
@@ -277,14 +280,14 @@ export async function handleAggregatorTool(
       const lines: string[] = [];
       lines.push(`${isSwap ? '1inch v6 swap' : '1inch v6 quote'} — ${chain.name}`);
       lines.push('');
-      const inSym = res?.srcToken?.symbol ?? res?.fromToken?.symbol ?? '?';
-      const outSym = res?.dstToken?.symbol ?? res?.toToken?.symbol ?? '?';
+      const inSym = oneLine(res?.srcToken?.symbol ?? res?.fromToken?.symbol);
+      const outSym = oneLine(res?.dstToken?.symbol ?? res?.toToken?.symbol);
       const outAmt = res?.dstAmount ?? res?.toAmount ?? res?.toTokenAmount ?? '0';
       lines.push(`In:              ${args.amountIn} ${inSym}`);
       lines.push(`Out (expected):  ${formatAmount(outAmt, Number(res?.dstToken?.decimals ?? res?.toToken?.decimals ?? 18))} ${outSym}`);
-      if (res.gas) lines.push(`Est. gas:        ${res.gas}`);
+      if (res.gas) lines.push(`Est. gas:        ${oneLine(res.gas)}`);
       if (res.protocols && Array.isArray(res.protocols)) {
-        const protoNames = res.protocols.flat(2).map((p: any) => p.name).filter(Boolean);
+        const protoNames = res.protocols.flat(2).map((p: any) => p?.name).filter(Boolean).map(oneLine);
         lines.push(`Route:           ${[...new Set(protoNames)].slice(0, 5).join(' → ')}`);
       }
 
@@ -303,6 +306,7 @@ export async function handleAggregatorTool(
         } catch { /* not a number: refused below */ }
         const f = checkOneInchSwap(res.tx.data, { from: String(args.from).toLowerCase(), inToken, outToken, amount: BigInt(amount), quotedOut, slippageBps });
         requireAtLeast(f.minReturnAmount, minAmountOut(args), '1inch');
+        const second = await checkSecondPrice({ provider: '1inch', network: chain.slug, inToken, outToken, amountIn: BigInt(amount), quotedOut, floor: minAmountOut(args) });
         lines.push('');
         lines.push('--- Checked in the calldata (verify before signing) ---');
         lines.push(`Minimum out:     ${formatAmount(f.minReturnAmount.toString(), Number(res?.dstToken?.decimals ?? res?.toToken?.decimals ?? 18))} ${outSym} (${f.minReturnAmount} base units)`);
@@ -310,7 +314,7 @@ export async function handleAggregatorTool(
         lines.push(`srcReceiver:     ${f.srcReceiver}`);
         lines.push(`executor:        ${f.executor}`);
         lines.push(`Your minimum:    ${minAmountOut(args)} base units (minAmountOut)`);
-        lines.push('Your minimum is the only check that does not come from 1inch. Take it from an independent price, not from this quote.');
+        lines.push(second);
         lines.push('');
         lines.push('--- Unsigned transaction ---');
         lines.push(JSON.stringify({
@@ -402,6 +406,7 @@ export async function handleAggregatorTool(
 
       // Apply slippage to buyAmount: buyAmountMin = buyAmount * (10000 - slippage) / 10000
       requireAtLeast(BigInt(q.buyAmount), floor, 'CoW');
+      const second = await checkSecondPrice({ provider: 'CoW', network, inToken: sellToken, outToken: buyToken, amountIn: sellAmount, quotedOut: BigInt(q.buyAmount), floor });
       const afterSlippage = (BigInt(q.buyAmount) * BigInt(10_000 - slippageBps)) / 10_000n;
       const buyAmountMin = afterSlippage > floor ? afterSlippage : floor; // the order is ours to write: never below the caller's minimum
 
@@ -462,6 +467,7 @@ export async function handleAggregatorTool(
         `Fee:                  ${order.feeAmount} (raw units of ${sellToken}, paid by CoW solver from sellAmount)`,
         `Valid for:            ${validForMin}min`,
         `Slippage:             ${slippageBps / 100}%`,
+        second,
         '',
         'Pre-flight (BEFORE signing):',
         `  chaingpt_dex_approve_tx network=${network} token=${sellToken} spender=${COW_VAULT_RELAYER} acknowledgeMainnet=true`,

@@ -8,6 +8,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 import './_setup.js';
+import { market, pool } from './_market.js';
 
 import { encodeFunctionData } from 'viem';
 import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, TransactionInstruction, TransactionMessage, VersionedTransaction } from '@solana/web3.js';
@@ -324,11 +325,11 @@ describe('OpenOcean swap tx is checked against the request', () => {
     expect(text).not.toContain('\u2028');
   });
 
-  it('shows the highest network fee, and asks to compare the quote before signing', async () => {
+  it('shows the highest network fee, and warns without a second price', async () => {
     mockOpenOceanSwap({ estimatedGas: 2_500_000 });
     const text = (await buildEthToUsdc()).content[0].text;
     expect(text).toContain('Max network fee: 0.075 ETH'); // 2.5 million gas at 30 gwei
-    expect(text).toContain('Compare the expected amount with a second source before you sign.');
+    expect(text).toContain('WARNING: there is no second price');
     expect(JSON.parse(text.split('(paste into your wallet) ---')[1].split('Reminder')[0]).gas).toBe('0x2625a0');
   });
 
@@ -412,6 +413,7 @@ function jupiterSwapTx(user: PublicKey, over: { transferTo?: PublicKey; destinat
 function mockJupiter(swapTransaction: string, quote: Record<string, unknown> = {}) {
   const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
   vi.spyOn(globalThis, 'fetch')
+    .mockImplementation(async () => new Response('[]')) // no second price
     .mockResolvedValueOnce(json({ inputMint: WSOL, outputMint: SOL_USDC, inAmount: '1000000000', outAmount: '180000000', routePlan: [], ...quote }))
     .mockResolvedValueOnce(json({ swapTransaction }));
 }
@@ -462,5 +464,32 @@ describe('Jupiter swap tx is checked against the request', () => {
   it('refuses a quote with a zero output amount', async () => {
     mockJupiter(jupiterSwapTx(user, { quotedOut: 0n }), { outAmount: '0' });
     await expect(build()).rejects.toThrow(/has no positive output/);
+  });
+});
+
+describe('The quote is compared with a second price', () => {
+  beforeEach(() => vi.restoreAllMocks());
+
+  it('OpenOcean: refuses a quote and minimum lowered together', async () => {
+    const swap = (outAmount: bigint) => {
+      const data = { inToken: { symbol: 'ETH' }, outToken: { symbol: 'USDC', decimals: 6 }, outAmount: String(outAmount), estimatedGas: '200000', to: OO_ROUTER,
+        value: '100000000000000000', data: ooSwapCalldata({ minReturnAmount: outAmount * 99n / 100n }) };
+      const WETH = '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2';
+      vi.spyOn(globalThis, 'fetch').mockImplementation(market({ [WETH]: [pool(WETH, 3500)], [USDC]: [pool(USDC, 1)] }, { [USDC]: 6 }, () => ({ code: 200, data })) as typeof fetch);
+      return buildEthToUsdc();
+    };
+    expect((await swap(350_000_000n)).content[0].text).toContain('Second price:    350.000 expected');
+    await expect(swap(1_000_000n)).rejects.toThrow(/OpenOcean quotes 1 .*refusing to build it/);
+  });
+
+  it('Jupiter: refuses a quote and route lowered together', async () => {
+    const user = Keypair.generate().publicKey, on = { chainId: 'solana' };
+    const swap = (out: bigint) => {
+      mockJupiter(jupiterSwapTx(user, { quotedOut: out }), { outAmount: String(out) });
+      vi.spyOn(globalThis, 'fetch').mockImplementation(market({ [WSOL]: [pool(WSOL, 180, on)], [SOL_USDC]: [pool(SOL_USDC, 1, on)] }, { [WSOL]: 9, [SOL_USDC]: 6 }) as typeof fetch);
+      return handleDexTool('chaingpt_dex_jupiter_build_swap_tx', { userPublicKey: user.toBase58(), inputMint: WSOL, outputMint: SOL_USDC, amountIn: '1', minAmountOut: '1', acknowledgeMainnet: true });
+    };
+    expect((await swap(180_000_000n)).content[0].text).toContain('Second price:    180.000 expected');
+    await expect(swap(1_000_000n)).rejects.toThrow(/Jupiter quotes 1 .*refusing to build it/);
   });
 });
