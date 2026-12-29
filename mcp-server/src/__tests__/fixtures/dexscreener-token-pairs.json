@@ -1,0 +1,195 @@
+{
+ "usdc": [
+  {
+   "chainId": "ethereum",
+   "dexId": "uniswap",
+   "pairAddress": "0x0fb0e40cec3bb23e13abc585958a93c796fbea56955e19a23727a716a0423239",
+   "baseToken": {
+    "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+    "name": "USD Coin",
+    "symbol": "USDC"
+   },
+   "quoteToken": {
+    "address": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+    "name": "Tether USD",
+    "symbol": "USDT"
+   },
+   "priceNative": "1.0009420",
+   "priceUsd": "1.00094",
+   "volume": {
+    "h24": 26931195.66,
+    "h6": 2195323.59,
+    "h1": 747448.63,
+    "m5": 18462.65
+   },
+   "liquidity": {
+    "base": 463550,
+    "quote": 2101380,
+    "usd": 2565367.39
+   }
+  },
+  {
+   "chainId": "ethereum",
+   "dexId": "metric",
+   "pairAddress": "0x070d7F265A48307D9988dA191E479782030dC7ab",
+   "baseToken": {
+    "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+    "name": "USDC",
+    "symbol": "USDC"
+   },
+   "quoteToken": {
+    "address": "0xe343167631d89B6Ffc58B88d6b7fB0228795491D",
+    "name": "Global Dollar",
+    "symbol": "USDG"
+   },
+   "priceNative": "0.9998",
+   "priceUsd": "1.00",
+   "volume": {
+    "h24": 682035.77,
+    "h6": 62899.31,
+    "h1": 779.78,
+    "m5": 779.78
+   },
+   "liquidity": {
+    "base": 141387,
+    "quote": 80928,
+    "usd": 222326.93
+   }
+  },
+  {
+   "chainId": "ethereum",
+   "dexId": "uniswap",
+   "pairAddress": "0x4c50e8f49ebcd09d08f88d73ad517a8dffefc2eff31ae8f06cf4572407c157df",
+   "baseToken": {
+    "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+    "name": "USD Coin",
+    "symbol": "USDC"
+   },
+   "quoteToken": {
+    "address": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+    "name": "Tether USD",
+    "symbol": "USDT"
+   },
+   "priceNative": "1.0008515",
+   "priceUsd": "1.00085",
+   "volume": {
+    "h24": 65.73,
+    "h6": 13.81
+   }
+  }
+ ],
+ "weth": [
+  {
+   "chainId": "ethereum",
+   "dexId": "uniswap",
+   "pairAddress": "0xE0554a476A092703abdB3Ef35c80e0D76d32939F",
+   "baseToken": {
+    "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+    "name": "Wrapped Ether",
+    "symbol": "WETH"
+   },
+   "quoteToken": {
+    "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+    "name": "USD Coin",
+    "symbol": "USDC"
+   },
+   "priceNative": "1556.2698",
+   "priceUsd": "1556.26",
+   "volume": {
+    "h24": 6342595.27,
+    "h6": 2703901.49,
+    "h1": 258190.91,
+    "m5": 50095.19
+   },
+   "liquidity": {
+    "base": 1382.7575,
+    "quote": 905230,
+    "usd": 3057174.5
+   }
+  },
+  {
+   "chainId": "ethereum",
+   "dexId": "uniswap",
+   "pairAddress": "0x60594a405d53811d3BC4766596EFD80fd545A270",
+   "baseToken": {
+    "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+    "name": "Wrapped Ether",
+    "symbol": "WETH"
+   },
+   "quoteToken": {
+    "address": "0x6B175474E89094C44Da98b954EedeAC495271d0F",
+    "name": "Dai Stablecoin",
+    "symbol": "DAI"
+   },
+   "priceNative": "1557.4042",
+   "priceUsd": "1557.40",
+   "volume": {
+    "h24": 124894.84,
+    "h6": 27106.89,
+    "h1": 5844.59,
+    "m5": 254.52
+   },
+   "liquidity": {
+    "base": 290.7153,
+    "quote": 389896,
+    "usd": 842657.48
+   }
+  },
+  {
+   "chainId": "ethereum",
+   "dexId": "uniswap",
+   "pairAddress": "0x4e68Ccd3E89f51C3074ca5072bbAC773960dFa36",
+   "baseToken": {
+    "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+    "name": "Wrapped Ether",
+    "symbol": "WETH"
+   },
+   "quoteToken": {
+    "address": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+    "name": "Tether USD",
+    "symbol": "USDT"
+   },
+   "priceNative": "1561.7799",
+   "priceUsd": "1561.77",
+   "volume": {
+    "h24": 4357976.27,
+    "h6": 1091234.8,
+    "h1": 409774.12,
+    "m5": 42610.45
+   },
+   "liquidity": {
+    "base": 21787,
+    "quote": 7069763,
+    "usd": 41097786.57
+   }
+  },
+  {
+   "chainId": "ethereum",
+   "dexId": "pancakeswap",
+   "pairAddress": "0x2E8135bE71230c6B1B4045696d41C09Db0414226",
+   "baseToken": {
+    "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+    "name": "Wrapped Ether",
+    "symbol": "WETH"
+   },
+   "quoteToken": {
+    "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+    "name": "USD Coin",
+    "symbol": "USDC"
+   },
+   "priceNative": "1560.3066",
+   "priceUsd": "1560.30",
+   "volume": {
+    "h24": 7926.47,
+    "h6": 1571.3,
+    "h1": 539.75,
+    "m5": 0.2
+   },
+   "liquidity": {
+    "base": 75.4916,
+    "quote": 117790,
+    "usd": 235580.36
+   }
+  }
+ ]
+}

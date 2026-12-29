@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import './_setup.js';
 import { checkSecondPrice } from '../lib/second-price.js';
@@ -71,6 +72,17 @@ describe('second price', () => {
     use({ ...fair, [WETH]: [listed] });
     await expect(check()).resolves.toMatch(/0\.0% (above|below)/);
     await expect(check(40_000_000_000_000_000n)).rejects.toThrow(/20\.0% below/);
+  });
+
+  it('reads a recorded answer (29 December 2026, shortened)', async () => {
+    const { usdc, weth } = JSON.parse(readFileSync(new URL('./fixtures/dexscreener-token-pairs.json', import.meta.url), 'utf8'));
+    use({ [USDC]: usdc, [WETH]: weth });
+    await expect(check(64_200_000_000_000_000n)).resolves.toMatch(/^Second price: +0\.0642/);
+    await expect(check(60_000_000_000_000_000n)).rejects.toThrow(/refusing to build it/);
+    // The same pools seen from their second token: a dollar.
+    const seen = weth.filter((p: any) => p.quoteToken.symbol === 'USDC').map((p: any) => ({ ...p, volume: { h24: 1e6 } }));
+    use({ [USDC]: [{ ...seen[0] }], [WETH]: weth });
+    await expect(check(64_200_000_000_000_000n)).resolves.toMatch(/^Second price: +0\.0642/);
   });
 
   it('takes the middle of two pools that agree', async () => {
