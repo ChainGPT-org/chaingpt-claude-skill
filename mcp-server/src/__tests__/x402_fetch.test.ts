@@ -20,6 +20,8 @@ vi.mock('../lib/public-url.js', async (importOriginal) => {
 });
 
 import { handleX402Tool } from '../tools/x402.js';
+import { decodeBase64Header } from '../lib/x402.js';
+import { privateKeyToAccount } from 'viem/accounts';
 
 const USDC_BASE = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const PAYER = '0x1111111111111111111111111111111111111111';
@@ -87,20 +89,13 @@ describe('chaingpt_x402_fetch', () => {
     const t = r.content[0].text;
     expect(t).toContain('TransferWithAuthorization');
     expect(t).toContain(PAYER);
-    expect(t).toContain('--- PaymentRequirements (pass unchanged as `requirements`) ---');
-    expect(t).toContain('xPaymentHeader');
+    expect(t).toMatch(/paymentId: 0x[0-9a-f]{64}/);
   });
 
-  it('sends the X-PAYMENT header on retry and reports paid success', async () => {
-    const spy = mockFetch(200, JSON.stringify({ data: 'paid content' }));
-    const r = await handleX402Tool('chaingpt_x402_fetch', {
-      url: 'https://api.example.com/v1/report',
-      xPaymentHeader: 'BASE64HEADER',
-    });
-    expect(r.content[0].text).toContain('paid via X-PAYMENT');
-    expect(r.content[0].text).toContain('paid content');
-    const headers = (spy.mock.calls[0][1] as RequestInit).headers as Record<string, string>;
-    expect(headers['X-PAYMENT']).toBe('BASE64HEADER');
+  it('an old-style header is refused, not sent', async () => {
+    const r = await handleX402Tool('chaingpt_x402_fetch', { url: 'https://api.example.com/v1/report', xPaymentHeader: 'BASE64HEADER' });
+    expect(r.content[0].text).toMatch(/no longer accepted/);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('handles a malformed 402 body gracefully', async () => {
@@ -118,9 +113,9 @@ describe('x402_fetch SSRF guards', () => {
     }
   });
 
-  it('does not follow redirects (the X-PAYMENT header must not travel to another host)', async () => {
+  it('does not follow redirects', async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 302, headers: { location: 'http://127.0.0.1:8080/admin' } }));
-    const r = await handleX402Tool('chaingpt_x402_fetch', { url: 'https://api.example.com/pay', xPaymentHeader: 'abc' });
+    const r = await handleX402Tool('chaingpt_x402_fetch', { url: 'https://api.example.com/pay' });
     expect(r.content[0].text).toMatch(/redirect .* not followed/);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][2]).toEqual({ httpsOnly: true });
@@ -138,16 +133,103 @@ describe('x402_build_payment server-controlled fields', () => {
     // The label is display-only: the EIP-712 domain name is exactly what the server's requirements said.
     expect(t).toMatch(/"name": "Weird"/);
   });
+});
 
-  it('an authorization passed back without a signature still needs the budget and the one-hour cap', async () => {
-    const req = { ...CHALLENGE.accepts[0] };
-    const authorization = { from: PAYER, to: PAYEE, value: '10000', validAfter: '0',
-      validBefore: String(Math.floor(Date.now() / 1000) + 365 * 86400), nonce: '0x' + '11'.repeat(32) };
-    let t = (await handleX402Tool('chaingpt_x402_build_payment', { from: PAYER, requirements: req, authorization })).content[0].text;
-    expect(t).toContain('Pass maxAtomicAmount');
-    t = (await handleX402Tool('chaingpt_x402_build_payment', { from: PAYER, requirements: req, authorization, maxAtomicAmount: '10000' })).content[0].text;
-    expect(t).toContain('limited to one hour');
-    t = (await handleX402Tool('chaingpt_x402_build_payment', { from: PAYER, requirements: req, authorization, signature: '0x' + '00'.repeat(65) })).content[0].text;
-    expect(t).toContain('limited to one hour');
+describe('a signed payment goes to the URL that asked for it, once', () => {
+  const account = privateKeyToAccount(`0x${'11'.repeat(32)}`);
+  const URL_ = 'https://api.example.com/v1/report';
+  const call = async (args: Record<string, unknown>) => (await handleX402Tool('chaingpt_x402_fetch', args)).content[0].text;
+  // A 402 answer, signed the way a wallet does it: from the text the tool shows.
+  async function challenged(args: Record<string, unknown> = {}) {
+    mockFetch(402, JSON.stringify(CHALLENGE));
+    const t = await call({ url: URL_, from: account.address, maxAtomicAmount: '10000', ...args });
+    const typed = JSON.parse(/\(eth_signTypedData_v4\) ---\n([\s\S]*?\n})\n/.exec(t)![1]);
+    const signature = await account.signTypedData(typed);
+    fetchMock.mockReset();
+    return { paymentId: /paymentId: (0x[0-9a-f]{64})/.exec(t)![1], signature, typed };
+  }
+
+  it('repeats the same request with the payment, and never shows the header', async () => {
+    const { paymentId, signature } = await challenged({ method: 'POST', body: '{"q":1}' });
+    mockFetch(200, JSON.stringify({ data: 'paid content' }));
+    const t = await call({ url: URL_, paymentId, signature, method: 'GET', body: '{"q":2}' });
+    expect(t).toContain('paid via X-PAYMENT');
+    expect(t).toContain('paid content');
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(URL_);
+    expect(init.method).toBe('POST');
+    expect(init.body).toBe('{"q":1}');
+    const header = (init.headers as Record<string, string>)['X-PAYMENT'];
+    const sent = decodeBase64Header<any>(header);
+    expect(sent.payload.authorization).toMatchObject({ from: account.address, to: PAYEE, value: '10000', nonce: paymentId });
+    expect(sent.payload.signature).toBe(signature);
+    expect(t).not.toContain(header);
+  });
+
+  it('is refused for any other URL, and still works for its own', async () => {
+    const { paymentId, signature } = await challenged();
+    for (const url of ['https://other.example.com/v1/report', 'https://api.example.com/v1/other', `${URL_}?x=1`]) {
+      expect(await call({ url, paymentId, signature }), url).toMatch(/belongs to https:\/\/api\.example\.com\/v1\/report/);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    mockFetch(200, '{}');
+    expect(await call({ url: URL_, paymentId, signature })).toContain('paid via X-PAYMENT');
+  });
+
+  it('is sent once, also when two calls come at the same time or the answer is lost', async () => {
+    const { paymentId, signature } = await challenged();
+    fetchMock.mockRejectedValue(new Error('timeout'));
+    const both = await Promise.all([call({ url: URL_, paymentId, signature }), call({ url: URL_, paymentId, signature })]);
+    expect(both.filter((t) => /may still be settled/.test(t))).toHaveLength(1);
+    expect(both.filter((t) => /already sent once/.test(t))).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('says that the payment may still be settled when the answer is a redirect or unreadable', async () => {
+    const redirected = await challenged();
+    fetchMock.mockResolvedValue(new Response(null, { status: 302, headers: { location: 'https://x.example' } }));
+    expect(await call({ url: URL_, paymentId: redirected.paymentId, signature: redirected.signature })).toMatch(/not followed.*may still be settled until \d{4}-/);
+    const unread = await challenged();
+    fetchMock.mockResolvedValue(new Response(new ReadableStream({ start: (c) => c.error(new Error('cut off')) }), { status: 200 }));
+    expect(await call({ url: URL_, paymentId: unread.paymentId, signature: unread.signature })).toMatch(/could not be read.*may still be settled/);
+    fetchMock.mockResolvedValue(new Response(null, { status: 302, headers: { location: 'https://x.example' } }));
+    expect(await call({ url: URL_ })).not.toMatch(/settled/);
+  });
+
+  it('a wrong signature, an unknown id and a missing one send nothing', async () => {
+    const { paymentId, typed } = await challenged();
+    const other = await privateKeyToAccount(`0x${'22'.repeat(32)}`).signTypedData(typed);
+    expect(await call({ url: URL_, paymentId, signature: other })).toMatch(/Signature does not match/);
+    expect(await call({ url: URL_, paymentId: `0x${'33'.repeat(32)}`, signature: other })).toMatch(/No open payment/);
+    expect(await call({ url: URL_, signature: other })).toMatch(/No open payment/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('expires with its authorization', async () => {
+    const { paymentId, signature } = await challenged();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
+    expect(await call({ url: URL_, paymentId, signature })).toMatch(/No open payment/);
+  });
+
+  it('terms for another resource build no payment; http behind a proxy is the same resource', async () => {
+    const terms = (resource: string) => mockFetch(402, JSON.stringify({ ...CHALLENGE, accepts: [{ ...CHALLENGE.accepts[0], resource }] }));
+    const args = { url: URL_, from: account.address, maxAtomicAmount: '10000' };
+    for (const resource of ['https://shop.example.net/v1/report', 'https://api.example.com/v1/other']) {
+      terms(resource);
+      expect(await call(args), resource).toMatch(/for another resource/);
+    }
+    for (const resource of ['http://api.example.com/v1/report', '/v1/report', '']) {
+      terms(resource);
+      expect(await call(args), resource).toMatch(/paymentId: 0x/);
+    }
+  });
+
+  it('is not handed to a facilitator, before or after use', async () => {
+    const { paymentId } = await challenged();
+    for (const action of ['verify', 'settle']) {
+      const t = (await handleX402Tool('chaingpt_x402_facilitator', { action, facilitatorUrl: 'https://facilitator.example.com',
+        paymentPayload: { payload: { signature: '0x01', authorization: { nonce: paymentId.toUpperCase().replace('0X', '0x') } } }, paymentRequirements: {} })).content[0].text;
+      expect(t, action).toMatch(/only sent there/);
+    }
   });
 });

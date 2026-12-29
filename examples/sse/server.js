@@ -46,6 +46,11 @@ app.use(express.static('.'));
  * `new EventSource('/sse/chat?q=' + encodeURIComponent(question))`.
  */
 app.get('/sse/chat', async (req, res) => {
+  // Another website open in the same browser can reach localhost too.
+  if (req.get('sec-fetch-site') === 'cross-site') {
+    res.status(403).json({ error: 'open client.html from this server' });
+    return;
+  }
   const question = String(req.query.q ?? '').trim();
   if (!question) {
     res.status(400).json({ error: 'q (question) required' });
@@ -92,7 +97,8 @@ app.get('/sse/chat', async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
+// This computer only: every question is paid for with your key. To put it online, add your own sign-in and a rate limit first.
+app.listen(PORT, '127.0.0.1', () => {
   console.log(`SSE chat demo listening on http://localhost:${PORT}`);
   console.log(`Open http://localhost:${PORT}/client.html to try it.`);
 });

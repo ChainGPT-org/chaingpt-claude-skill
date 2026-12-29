@@ -252,7 +252,7 @@ export async function handleDeployTool(
       const source = String(args.source || '');
       if (!source) return { content: [{ type: 'text', text: 'Error: source is required.' }] };
 
-      const result = compileSolidity(source, {
+      const result = await compileSolidity(source, {
         contractName: args.contractName as string | undefined,
         optimizerRuns: args.optimizerRuns as number | undefined,
         evmVersion: args.evmVersion as string | undefined,
@@ -455,6 +455,7 @@ export async function handleDeployTool(
       try {
         res = await fetch(ETHERSCAN_V2_BASE, {
           method: 'POST',
+          redirect: 'manual',
           headers: { 'content-type': 'application/x-www-form-urlencoded' },
           body: body.toString(),
           signal: ac.signal,

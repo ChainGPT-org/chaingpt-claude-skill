@@ -145,6 +145,7 @@ export const CHAINS: Record<string, ChainInfo> = {
     goplus: '59144',
     coingecko: 'linea',
     publicRpc: 'https://rpc.linea.build',
+    publicRpcFallbacks: ['https://linea-rpc.publicnode.com'],
     explorer: 'https://lineascan.build',
   },
   scroll: {
@@ -156,6 +157,7 @@ export const CHAINS: Record<string, ChainInfo> = {
     goplus: '534352',
     coingecko: 'scroll',
     publicRpc: 'https://rpc.scroll.io',
+    publicRpcFallbacks: ['https://scroll-rpc.publicnode.com'],
     explorer: 'https://scrollscan.com',
   },
   solana: {

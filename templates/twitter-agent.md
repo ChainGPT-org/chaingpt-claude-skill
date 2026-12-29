@@ -30,25 +30,27 @@ my-crypto-agent/
 
 ## Setup Steps
 
-### 1. Clone AgenticOS
+### 1. Only for a fork the user already has
 
-```bash
-git clone https://github.com/ChainGPT-org/AgenticOS.git my-crypto-agent
-cd my-crypto-agent
-```
+The AgenticOS repository is archived and can't be cloned any more, so there is nothing to install from it. Don't fetch a
+copy from anywhere else: it would run next to your X, ChainGPT and encryption keys. Build a new agent on the ChainGPT LLM
+API instead (`reference/llm-chatbot.md`). The steps below are for a
+fork the user already has. Without one, stop here and tell them.
 
 ### 2. Install Bun Runtime
 
-```bash
-curl -fsSL https://bun.sh/install | bash
-# Restart terminal or source ~/.bashrc
-```
+Install one fixed Bun version with a package manager, for example `npm install -g bun@<version>`. Don't pipe a downloaded
+script into a shell.
 
 ### 3. Install Dependencies
 
+Commit the lockfile, then install exactly what it names:
+
 ```bash
-bun install
+bun install --frozen-lockfile
 ```
+
+Start it the first time with test keys only.
 
 ### 4. Configure Environment Variables
 
@@ -282,7 +284,7 @@ Available category IDs for subscription:
 
 1. Push your customized fork to GitHub
 2. Create a new Web Service on Render
-3. Set build command: `bun install`
+3. Set build command: `bun install --frozen-lockfile`
 4. Set start command: `bun start`
 5. Add all environment variables from `.env`
 6. Update Twitter callback URL to your Render domain
@@ -293,12 +295,12 @@ Available category IDs for subscription:
 # On your server
 git clone https://github.com/YOUR_USER/my-crypto-agent.git
 cd my-crypto-agent
-curl -fsSL https://bun.sh/install | bash
-bun install
+npm install -g bun@<version>
+bun install --frozen-lockfile
 
 # Use PM2 or systemd for process management
 npm install -g pm2
-pm2 start --interpreter ~/.bun/bin/bun src/index.ts --name crypto-agent
+pm2 start --interpreter bun src/index.ts --name crypto-agent
 pm2 save
 pm2 startup
 ```

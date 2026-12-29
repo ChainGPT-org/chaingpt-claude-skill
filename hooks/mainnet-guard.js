@@ -47,7 +47,7 @@ process.stdin.on('end', () => {
     // A signed x402 payment can be settled by whoever receives it: the merchant (x402_fetch) or any facilitator
     // (verify as well as settle), so every hand-off of one asks.
     const isSignedX402 =
-      (/chaingpt_x402_fetch$/.test(tool) && Boolean(input.xPaymentHeader) && String(input.xPaymentHeader).trim() !== '') ||
+      (/chaingpt_x402_fetch$/.test(tool) && [input.signature, input.paymentId, input.xPaymentHeader].some((v) => v !== undefined && v !== null && String(v).trim() !== '')) ||
       (/chaingpt_x402_facilitator$/.test(tool) && (input.action === 'settle' || input.paymentPayload !== undefined));
 
     let ask = false;
@@ -56,7 +56,7 @@ process.stdin.on('end', () => {
       ask = true;
       const req = input.paymentRequirements && typeof input.paymentRequirements === 'object' ? input.paymentRequirements : {};
       const dest = String(input.url || input.facilitatorUrl || '?').slice(0, 80);
-      why = `A SIGNED x402 payment is about to be sent to ${dest}${req.payTo ? ` (pay ${req.maxAmountRequired || '?'} of ${req.asset || '?'} on ${req.network || '?'} to ${req.payTo})` : ''}. The recipient can settle it: confirm the amount and payee are what you intend.`;
+      why = `A SIGNED x402 payment is about to be sent to ${dest}${req.payTo ? ` (pay ${req.maxAmountRequired || '?'} of ${req.asset || '?'} on ${req.network || '?'} to ${req.payTo})` : ''}. The recipient can settle it: confirm that the amount and payee${req.payTo ? '' : ' shown with the unsigned payment'} are what you intend.`;
     } else if (isAgent4337Send) {
       ask = true;
       why = `Agent session key is about to act through smart account ${input.account || '?'} on ${input.chain || '?'}: target=${input.target || '?'}, value=${input.valueWei || '0'} wei, memo=${input.memo || '(none)'}. Local policy + on-chain session caps both apply; this prompt is the human layer on top.`;

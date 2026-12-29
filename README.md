@@ -487,7 +487,7 @@ The agent‑economy layer: pay for things autonomously, get a human‑readable i
 | Tool | What it does |
 |---|---|
 | `chaingpt_x402_decode` | Decode an x402 `402` challenge / `X‑PAYMENT` header into human terms before paying |
-| `chaingpt_x402_build_payment` | Build the UNSIGNED EIP‑3009 `transferWithAuthorization` typed data; return the `X‑PAYMENT` header once signed |
+| `chaingpt_x402_build_payment` | Preview the UNSIGNED EIP‑3009 `transferWithAuthorization` typed data for given terms |
 | `chaingpt_x402_facilitator` | Call a facilitator — `supported` / `verify` / `settle` |
 | `chaingpt_x402_create_requirements` | Generate `PaymentRequirements` + a 402 body to monetize your own API |
 | `chaingpt_base_resolve_name` | Resolve `name.base.eth` ↔ address (forward + reverse) — *verified live on Base mainnet* |

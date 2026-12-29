@@ -1,5 +1,10 @@
+import { createServer } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { httpJson } from '../lib/http.js';
+import { buildOrder, orderBinding } from '../lib/polymarket-sign.js';
+import { handleAggregatorTool } from '../tools/aggregators.js';
+import { handleDeployTool } from '../tools/deploy.js';
+import { handlePolymarketTool } from '../tools/polymarket.js';
 
 // C10 row 721: httpJson reads success and error bodies through a byte limit, never res.json()/res.text().
 afterEach(() => { vi.restoreAllMocks(); });
@@ -50,5 +55,52 @@ describe('httpJson body limits', () => {
   it('still parses a normal answer, with a UTF-8 BOM, under the limit', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('﻿{"ok":true,"n":[1,2,3]}', { status: 200 }));
     await expect(httpJson('https://api.example.test/ok', { maxBytes: 64 })).resolves.toEqual({ ok: true, n: [1, 2, 3] });
+  });
+});
+
+describe('redirects', () => {
+  it('reports a redirect as a failure and never contacts the address it names', async () => {
+    let followed = 0;
+    const server = createServer((req, res) => {
+      if (req.url === '/elsewhere') { followed++; res.end('{"internal":true}'); return; }
+      res.writeHead(Number(req.url!.slice(1)), { location: '/elsewhere' }); res.end();
+    });
+    const port = await new Promise<number>(resolve => server.listen(0, '127.0.0.1', () => resolve((server.address() as { port: number }).port)));
+    try {
+      for (const status of [301, 302, 303, 307, 308]) for (const body of [undefined, { a: 1 }]) {
+        await expect(httpJson(`http://127.0.0.1:${port}/${status}`, { method: body ? 'POST' : 'GET', body })).rejects.toThrow(`HTTP ${status} `);
+      }
+      await expect(httpJson(`http://127.0.0.1:${port}/302`, { headers: { 'x-api-key': 'fixture-only' } })).rejects.toThrow(/^HTTP 302 for .*details omitted/);
+      expect(followed).toBe(0);
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
+
+  // These call fetch themselves. A 307 or 308 repeats the body, so a followed one would hand the key or the signed order on.
+  const A = ('0x' + 'a'.repeat(40)) as `0x${string}`;
+  const built = buildOrder({ maker: A, tokenId: '7', side: 'BUY', price: '0.5', size: '10' });
+  it.each<[string, () => Promise<{ content: Array<{ text?: string }> }>]>([
+    ['Etherscan verify', () => handleDeployTool('chaingpt_deploy_verify', { address: A, source: 'contract C {}', contractName: 'C', compilerVersion: 'v0.8.24', network: 'ethereum' })],
+    ['CoW order', () => handleAggregatorTool('chaingpt_dex_cow_submit_signed_order', { network: 'ethereum', order: {}, signature: '0x00' })],
+    ['Polymarket order', () => handlePolymarketTool('chaingpt_pm_submit_signed_order', { order: { ...built, orderType: 'GTC', binding: orderBinding(built, 'GTC') } as any, signature: '0x' + 'a'.repeat(130) })],
+  ])('%s: a redirect is reported and not followed', async (_label, submit) => {
+    for (const [k, v] of Object.entries({ ETHERSCAN_API_KEY: 'k', POLY_CLOB_API_KEY: 'k', POLY_CLOB_SECRET: 'cw==', POLY_CLOB_PASSPHRASE: 'p' })) vi.stubEnv(k, v);
+    const paths: string[] = [];
+    let status = 0;
+    const server = createServer((req, res) => {
+      paths.push(req.url!);
+      if (req.url === '/elsewhere') res.end('{}'); else { res.writeHead(status, { location: '/elsewhere' }); res.end(); }
+    });
+    const port = await new Promise<number>(resolve => server.listen(0, '127.0.0.1', () => resolve((server.address() as { port: number }).port)));
+    const real = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => real(`http://127.0.0.1:${port}/provider`, init)); // the tool's own options, sent to this server
+    try {
+      for (status of [302, 307, 308]) expect((await submit()).content[0].text).toContain(`HTTP ${status}`);
+      expect(paths).toEqual(['/provider', '/provider', '/provider']);
+    } finally {
+      vi.unstubAllEnvs();
+      await new Promise(resolve => server.close(resolve));
+    }
   });
 });

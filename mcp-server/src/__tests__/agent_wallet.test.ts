@@ -707,7 +707,14 @@ describe('Admin dashboard HTTP endpoints', () => {
 
     // 9. Logout invalidates the session — after, GET /dashboard returns the login page (200)
     //    and POST /api/policy returns 401 (no session)
-    await fetch(`${base}/logout`, { headers: { cookie: `cg_admin_sid=${sid}` }, redirect: 'manual' });
+    //    Another site can do neither: a link to /logout, or a form sent from there, leaves the session alone.
+    const signedIn = { cookie: `cg_admin_sid=${sid}` };
+    await fetch(`${base}/logout`, { headers: signedIn, redirect: 'manual' });
+    const foreign = await fetch(`${base}/logout`, { method: 'POST', headers: { ...signedIn, origin: 'http://other.example' }, redirect: 'manual' });
+    expect(foreign.status).toBe(403);
+    expect((await fetch(`${base}/api/templates`, { headers: signedIn })).status).toBe(200);
+    const out = await fetch(`${base}/logout`, { method: 'POST', headers: { ...signedIn, origin: base }, redirect: 'manual' });
+    expect(out.status).toBe(302);
     const afterLogoutDash = await fetch(`${base}/dashboard`, { headers: { cookie: `cg_admin_sid=${sid}` } });
     expect(afterLogoutDash.status).toBe(200);
     expect(await afterLogoutDash.text()).toContain('Admin login');
@@ -720,6 +727,15 @@ describe('Admin dashboard HTTP endpoints', () => {
 
     _stopUiForTests();
   }, 20_000);
+
+  it('serve_ui refuses a port nobody could open, and still starts afterwards', async () => {
+    await handleAgentWalletTool('chaingpt_agent_wallet_init', {});
+    for (const port of [0, -1, 1.5, 65536, 'abc'])
+      expect((await handleAgentWalletTool('chaingpt_agent_wallet_serve_ui', { port })).content[0].text, String(port)).toContain('port must be');
+    const r = await handleAgentWalletTool('chaingpt_agent_wallet_serve_ui', { port: PORT + 9, chains: ['ethereum'] });
+    expect(r.content[0].text).toContain(`http://127.0.0.1:${PORT + 9}/`);
+    _stopUiForTests();
+  });
 
   it('a second serve_ui call leaves the running dashboard, its admin token and sessions alone', async () => {
     const { readFileSync } = await import('node:fs');

@@ -107,6 +107,24 @@ done
 
 echo ""
 
+# Setup steps for users never pipe a download into a shell or clone the archived AgenticOS repository.
+if grep -rnE 'curl[^|]*\|[[:space:]]*(ba|z)?sh|git clone https://github.com/ChainGPT-org/AgenticOS' "$SKILL_ROOT/reference" "$SKILL_ROOT/skills" "$SKILL_ROOT/templates"; then
+  fail "setup steps run unpinned remote code"
+else
+  pass "setup steps run no unpinned remote code"
+fi
+if grep -q "app.listen(PORT, '127.0.0.1'" "$SKILL_ROOT/examples/sse/server.js"; then
+  pass "the SSE example listens on this computer only"
+else
+  fail "the SSE example listens on every network interface"
+fi
+if grep -q 'app.listen(PORT, "127.0.0.1"' "$SKILL_ROOT/mock-server/src/index.ts"; then
+  pass "the mock server listens on this computer only"
+else
+  fail "the mock server listens on every network interface"
+fi
+echo ""
+
 # -----------------------------------------------------------
 # 2. Validate SKILL.md frontmatter
 # -----------------------------------------------------------

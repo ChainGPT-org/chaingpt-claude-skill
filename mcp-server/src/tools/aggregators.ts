@@ -481,6 +481,7 @@ export async function handleAggregatorTool(
       const body = { ...order, signature, signingScheme };
       const res = await fetch(`${COW_API_BASE}/${cowNet}/api/v1/orders`, {
         method: 'POST',
+        redirect: 'manual',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
       });

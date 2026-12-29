@@ -34,8 +34,33 @@ describe('ERC-4337 finality binds the reserved operation', () => {
         return (params?.[0] === 'finalized' ? { number: kind === 'not-finalized' ? '0x1' : '0x3' } : { hash: kind === 'reorg' ? '0xbbb' : '0xaaa' }) as any;
       });
       const receipt = { userOpHash: kind === 'wrong-bundler-hash' ? '0xwrong' : operation, receipt: { transactionHash: '0xtx' } };
-      expect(await finalizedUserOperationReceipt(['https://fixture.invalid'], operation, entryPoint, receipt)).toBe(kind === 'matching');
+      expect(await finalizedUserOperationReceipt(['https://fixture.invalid', 'https://second.invalid'], operation, entryPoint, receipt)).toBe(kind === 'matching');
       if (kind === 'wrong-bundler-hash') expect(rpc).not.toHaveBeenCalled();
     },
   );
+
+  // What each host says: the block it calls final, or null for no proof. One host never releases the hold.
+  it.each<[string, Record<string, string | null>, boolean]>([
+    ['one host only', { 'a.invalid': '0xaaa' }, false],
+    ['one host under two addresses', { 'a.invalid': '0xaaa', 'a.invalid/second': '0xaaa' }, false],
+    ['the second host has no proof', { 'a.invalid': '0xaaa', 'b.invalid': null }, false],
+    ['two hosts agree', { 'a.invalid': '0xaaa', 'b.invalid': '0xaaa' }, true],
+    ['two agree, a third is behind', { 'a.invalid': null, 'b.invalid': '0xaaa', 'c.invalid': '0xaaa' }, true],
+    ['a third host names another block', { 'a.invalid': '0xaaa', 'b.invalid': '0xaaa', 'c.invalid': '0xbbb' }, false],
+  ])('needs two hosts that agree: %s', async (_label, says, released) => {
+    const { finalizedUserOperationReceipt, finalizedEvmReceipt } = await import('../lib/signing-finality.js');
+    const { toEventSelector } = await import('viem');
+    const operation = '0x' + 'ab'.repeat(32), entryPoint = '0x' + '11'.repeat(20);
+    const topics = [toEventSelector('UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)'), operation];
+    vi.spyOn(http, 'jsonRpcFallback').mockImplementation(async (urls, method, params) => {
+      expect(urls).toHaveLength(1); // each host answers for itself, never one in another's place
+      const block = says[urls[0].slice('https://'.length)];
+      if (block === null) throw new Error('no answer');
+      if (method === 'eth_getTransactionReceipt') return { transactionHash: '0xtx', blockNumber: '0x2', blockHash: block, logs: [{ address: entryPoint, topics }] } as any;
+      return (params?.[0] === 'finalized' ? { number: '0x3' } : { hash: block }) as any;
+    });
+    const rpcs = Object.keys(says).map((h) => `https://${h}`);
+    expect(await finalizedUserOperationReceipt(rpcs, operation, entryPoint, { userOpHash: operation, receipt: { transactionHash: '0xtx' } })).toBe(released);
+    expect(await finalizedEvmReceipt(rpcs, '0xtx')).toBe(released);
+  });
 });

@@ -964,7 +964,7 @@ function renderTabbedDashboard(o: TabbedOpts): string {
     </div>
   </div>
   <div class="actions">
-    <a class="btn secondary small" href="/logout">Logout</a>
+    <form method="post" action="/logout"><button class="btn secondary small">Logout</button></form>
   </div>
 </header>
 
@@ -1204,7 +1204,8 @@ ${o.flashBlock}
   </div>
   <div class="card">
     <div class="card-head"><h2>Session</h2></div>
-    <p>Session expires after 1h of inactivity. <a href="/logout" style="color:#58a6ff">Logout now</a>.</p>
+    <p>Session expires after 1h of inactivity.</p>
+    <form method="post" action="/logout"><button class="btn secondary small">Logout now</button></form>
   </div>
 </section>
 
@@ -1368,6 +1369,7 @@ async function handleAgentWalletToolUnlocked(
         return { content: [{ type: 'text', text: `Agent wallet not initialized. Call chaingpt_agent_wallet_init first.` }] };
       }
       const port = Number(args.port ?? 8787);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('port must be a whole number from 1 to 65535.');
       const chains = Array.isArray(args.chains) && (args.chains as string[]).length > 0
         ? (args.chains as string[])
         : ['ethereum', 'base', 'arbitrum'];
@@ -1434,8 +1436,13 @@ async function handleAgentWalletToolUnlocked(
             return;
           }
 
-          // ── GET /logout ─────────────────────────────────────────────
-          if (url === '/logout') {
+          // ── POST /logout ────────────────────────────────────────────
+          if (method === 'POST' && url === '/logout') {
+            if (!checkOrigin(req, port)) {
+              res.writeHead(403, { 'content-type': 'text/plain' });
+              res.end('Origin check failed');
+              return;
+            }
             const sid = parseCookies(req.headers.cookie).cg_admin_sid;
             if (sid) sessions.delete(sid);
             res.writeHead(302, {
