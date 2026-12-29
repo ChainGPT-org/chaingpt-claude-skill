@@ -1,25 +1,36 @@
 import { jsonRpcFallback } from './http.js';
 import { toEventSelector } from 'viem';
-/** An inclusion/confirmation timeout must not release a pending safety hold.
- * Nodes without finalized-block support retain the hold for administrator recovery.
+const byHost = (rpcs) => new Map(rpcs.map((url) => [new URL(url).hostname.toLowerCase(), url]));
+/** Without two hosts a hold could never be released, so nothing is signed there in the first place. */
+export const canConfirm = (rpcs) => byHost(rpcs).size >= 2;
+/**
+ * An inclusion/confirmation timeout must not release a pending safety hold, and neither may one node on its own word: two
+ * nodes on different hosts have to name the same finalized block, and no node another one. With fewer hosts, or nodes
+ * without finalized-block support, the hold stays for administrator recovery.
  */
+async function agreed(rpcs, proof) {
+    const hosts = byHost(rpcs);
+    if (hosts.size < 2)
+        return false;
+    const answers = (await Promise.all([...hosts.values()].map((url) => proof([url]).catch(() => null)))).filter((h) => h !== null);
+    return answers.length >= 2 && new Set(answers).size === 1;
+}
 export async function finalizedEvmReceipt(rpcs, hash) {
     try {
-        const receipt = await jsonRpcFallback(rpcs, 'eth_getTransactionReceipt', [hash]);
-        return await receiptIsFinalized(rpcs, hash, receipt);
+        return await agreed(rpcs, async (rpc) => finalizedBlock(rpc, hash, await jsonRpcFallback(rpc, 'eth_getTransactionReceipt', [hash])));
     }
     catch {
         return false;
     }
 }
-async function receiptIsFinalized(rpcs, hash, receipt) {
+async function finalizedBlock(rpcs, hash, receipt) {
     if (receipt?.transactionHash?.toLowerCase() !== hash.toLowerCase() || !receipt.blockNumber || !receipt.blockHash)
-        return false;
+        return null;
     const finalized = await jsonRpcFallback(rpcs, 'eth_getBlockByNumber', ['finalized', false]);
     if (!finalized?.number || BigInt(finalized.number) < BigInt(receipt.blockNumber))
-        return false;
+        return null;
     const block = await jsonRpcFallback(rpcs, 'eth_getBlockByNumber', [receipt.blockNumber, false]);
-    return typeof block?.hash === 'string' && block.hash.toLowerCase() === receipt.blockHash.toLowerCase();
+    return typeof block?.hash === 'string' && block.hash.toLowerCase() === receipt.blockHash.toLowerCase() ? block.hash.toLowerCase() : null;
 }
 /** A bundler response alone cannot bind a user operation to an included transaction. */
 export async function finalizedUserOperationReceipt(rpcs, userOpHash, entryPoint, bundlerReceipt) {
@@ -27,12 +38,14 @@ export async function finalizedUserOperationReceipt(rpcs, userOpHash, entryPoint
         const hash = bundlerReceipt?.receipt?.transactionHash;
         if (typeof hash !== 'string' || bundlerReceipt?.userOpHash?.toLowerCase() !== userOpHash.toLowerCase())
             return false;
-        const receipt = await jsonRpcFallback(rpcs, 'eth_getTransactionReceipt', [hash]);
         const event = toEventSelector('UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)');
-        if (!Array.isArray(receipt?.logs) || !receipt.logs.some((log) => log.removed !== true && log.address?.toLowerCase() === entryPoint.toLowerCase() &&
-            log.topics?.[0]?.toLowerCase() === event && log.topics?.[1]?.toLowerCase() === userOpHash.toLowerCase()))
-            return false;
-        return await receiptIsFinalized(rpcs, hash, receipt);
+        return await agreed(rpcs, async (rpc) => {
+            const receipt = await jsonRpcFallback(rpc, 'eth_getTransactionReceipt', [hash]);
+            if (!Array.isArray(receipt?.logs) || !receipt.logs.some((log) => log.removed !== true && log.address?.toLowerCase() === entryPoint.toLowerCase() &&
+                log.topics?.[0]?.toLowerCase() === event && log.topics?.[1]?.toLowerCase() === userOpHash.toLowerCase()))
+                return null;
+            return finalizedBlock(rpc, hash, receipt);
+        });
     }
     catch {
         return false;

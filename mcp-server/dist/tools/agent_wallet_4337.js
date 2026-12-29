@@ -1,4 +1,4 @@
-import { finalizedUserOperationReceipt } from '../lib/signing-finality.js';
+import { canConfirm, finalizedUserOperationReceipt } from '../lib/signing-finality.js';
 import { withSigningLock, operationFingerprint, findOperation, reserveOperation, saveReservation, replayMessage } from '../lib/signing-journal.js';
 import { checkAssetLimits, checkNativeRecipient, evmAssetSpends } from '../lib/asset-policy.js';
 import { decodeAbiParameters } from 'viem';
@@ -117,6 +117,9 @@ async function handleAgentWallet4337ToolUnlocked(name, args) {
             return { content: [{ type: 'text', text: `chain "${args.chain}" is not a known EVM chain.` }] };
         }
         const rpcs = rpcEndpointsWithCustom(chain.slug);
+        if (!canConfirm(rpcs)) {
+            return { content: [{ type: 'text', text: `Not signed: "${chain.slug}" has only one RPC host, and two are needed to confirm that an operation is final. For a custom chain, add a fallback RPC on another host.` }] };
+        }
         let accountKind = 'unknown';
         try {
             const id = await readAccountId(rpcs, account);

@@ -80,8 +80,8 @@ export const aaSessionTools = [
     },
     {
         name: 'chaingpt_aa_session_status',
-        description: "Read a session's ON-CHAIN state: account kind, module installed?, permission enabled?, and the " +
-            'authoritative remaining per-token allowance straight from the spending-limit policy contract. ' +
+        description: "Read a session's ON-CHAIN state: account kind, module installed?, permission enabled? Also lists the original " +
+            'per-token caps of a grant built on this machine. It does not read what was already spent or what remains. ' +
             'Falls back to grants built on this machine when args are omitted (local records are not proof of signing; the on-chain state is). Read-only. 0 ChainGPT credits.',
         inputSchema: {
             type: 'object',
@@ -260,13 +260,13 @@ export async function handleAaSessionTool(name, args) {
             const rec = records.find((r) => r.permissionId === permissionId);
             if (rec) {
                 lines.push('');
-                lines.push('Caps in the grant built here (the Permission line above is what the chain enforces):');
+                lines.push('Original caps of the grant built here, from the local record (not what remains; the Permission line above is what the chain enforces):');
                 for (const t of rec.caps.tokenCaps)
                     lines.push(`  • ${t.cap} base units of ${t.token}`);
                 lines.push(`  • expires ${new Date(rec.caps.validUntil * 1000).toISOString()}`);
             }
             lines.push('');
-            lines.push(`Spending-limit policy: ${ERC20_SPENDING_LIMIT_POLICY} (per-token spent/remaining readable on-chain).`);
+            lines.push(`Spending-limit policy: ${ERC20_SPENDING_LIMIT_POLICY} (what was spent and what remains is kept there, not read by this tool).`);
             return { content: [{ type: 'text', text: lines.join('\n') }] };
         }
         return { content: [{ type: 'text', text: `Unknown aa-session tool: ${name}` }] };

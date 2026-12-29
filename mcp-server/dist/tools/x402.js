@@ -1,10 +1,10 @@
 import { publicFetch, publicJson, readBounded } from '../lib/public-url.js';
-import { X402_VERSION, X402_TOKENS, chainIdForNetwork, buildTransferWithAuthorizationTypedData, encodeXPaymentHeader, decodeBase64Header, parseAccepts, formatAtomic, freshNonce, X402_NETWORK_CHAINID, } from '../lib/x402.js';
+import { X402_VERSION, X402_TOKENS, chainIdForNetwork, buildTransferWithAuthorizationTypedData, encodeXPaymentHeader, decodeBase64Header, parseAccepts, formatAtomic, X402_NETWORK_CHAINID, } from '../lib/x402.js';
 import { isAddress, verifyTypedData } from 'viem';
 /**
  * Tier-7 x402 — Coinbase's HTTP 402 agentic-payment protocol. Custody-free:
- * the plugin builds the EIP-712 authorization the payer signs and assembles the
- * X-PAYMENT header; it never holds a key. 0 ChainGPT credits.
+ * the plugin builds the EIP-712 authorization the payer signs and sends the signed
+ * payment to the URL that asked for it; it never holds a key. 0 ChainGPT credits.
  */
 export const x402Tools = [
     {
@@ -24,8 +24,8 @@ export const x402Tools = [
         name: 'chaingpt_x402_build_payment',
         description: 'Build the UNSIGNED EIP-712 authorization for an x402 "exact" payment (EIP-3009 transferWithAuthorization, e.g. ' +
             'USDC on Base). Pass the chosen PaymentRequirements (from a 402 body) plus the payer address; get back the typed ' +
-            'data to sign and its digest. If you also pass a signature (produced externally / by the agent wallet), it returns ' +
-            'the ready-to-send base64 X-PAYMENT header. Custody-free — the plugin never signs. 0 credits.',
+            'data to sign and its digest. A preview: to pay for a URL use chaingpt_x402_fetch, which sends the signed payment ' +
+            'to that URL itself. Custody-free — the plugin never signs. 0 credits.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -38,8 +38,6 @@ export const x402Tools = [
                 maxAmountRequired: { type: 'string', description: 'Atomic amount override (takes precedence over `amount`).' },
                 maxAtomicAmount: { type: 'string', pattern: '^[0-9]+$', description: 'Your budget in atomic units. REQUIRED with `requirements` (the server sets the price there); a higher price is refused.' },
                 validForSeconds: { type: 'number', minimum: 1, maximum: 3600, description: 'Authorization validity window from now (default 600s, max 3600).' },
-                authorization: { type: 'object', description: 'Exact authorization returned by the unsigned call; REQUIRED with signature. Includes original nonce and validity bounds.' },
-                signature: { type: 'string', description: 'Optional 0x signature of the typed data; if present, returns the final X-PAYMENT header.' },
             },
             required: ['from'],
         },
@@ -64,8 +62,8 @@ export const x402Tools = [
         name: 'chaingpt_x402_fetch',
         description: 'Fetch an x402-protected (HTTP 402) resource, custody-free. 2xx → returns the body. 402 → decodes ' +
             'the PaymentRequirements and (when `from` is given) builds the UNSIGNED EIP-3009 typed data the ' +
-            'user signs in their own wallet; then re-call with xPaymentHeader (from chaingpt_x402_build_payment ' +
-            'with the signature) to complete the paid request. The full agent-pays loop in one tool. ' +
+            'user signs in their own wallet; then re-call with the same url, the paymentId and the signature: the ' +
+            'payment is sent to that URL only, once. The full agent-pays loop in one tool. ' +
             '0 ChainGPT credits (the payment itself is whatever the resource charges).',
         inputSchema: {
             type: 'object',
@@ -75,7 +73,8 @@ export const x402Tools = [
                 body: { type: 'string', description: 'Request body for POST (sent as application/json).' },
                 from: { type: 'string', description: "Payer address (0x…). Enables building the unsigned typed data on a 402." },
                 maxAtomicAmount: { type: 'string', pattern: '^[0-9]+$', description: 'Your budget in atomic token units. Required to build a payment for a 402: a price above it is refused.' },
-                xPaymentHeader: { type: 'string', description: 'Base64 X-PAYMENT header from chaingpt_x402_build_payment (after signing) — completes the paid request.' },
+                paymentId: { type: 'string', pattern: '^0x[0-9a-fA-F]{64}$', description: 'From the 402 answer of this tool. With signature, completes the paid request.' },
+                signature: { type: 'string', pattern: '^0x[0-9a-fA-F]+$', description: 'Signature of the typed data from the 402 answer. Sends the payment to the same url, method and body, once.' },
                 maxBodyChars: { type: 'number', description: 'Truncate the response body in the output. Default 4000.', default: 4000 },
             },
             required: ['url'],
@@ -155,35 +154,76 @@ async function handleDecode(args) {
         `Next: chaingpt_x402_build_payment with the chosen requirements + your payer address.`,
     ].join('\n');
 }
+/**
+ * Payments built for a 402 answer, by their nonce. The signature itself names no URL, so whoever holds it can spend it: this
+ * record ties it to the request that was asked to pay, for one use. Kept after use until it expires, so that it can't be handed
+ * to a facilitator either. In memory only: after a restart the caller starts again with a new, unsigned payment.
+ */
+const payments = new Map();
+/** The resource named in the terms has to be the one fetched: a server could pass on terms it was given for something else. */
+function sameResource(resource, url) {
+    if (resource === undefined || resource === null || resource === '')
+        return true;
+    try {
+        const named = new URL(String(resource), url);
+        return named.host === url.host && named.pathname === url.pathname; // not the scheme: servers behind a proxy often say http
+    }
+    catch {
+        return false;
+    }
+}
+async function takePayment(args) {
+    const payment = payments.get(String(args.paymentId ?? '').toLowerCase());
+    if (!payment || Number(payment.authorization.validBefore) <= Date.now() / 1000) {
+        throw new Error('No open payment with this paymentId (unknown, expired, or the server was restarted). Call again without signature to get a new one.');
+    }
+    if (new URL(String(args.url)).href !== payment.url)
+        throw new Error(`This payment belongs to ${payment.url} and is not sent anywhere else.`);
+    const signature = String(args.signature);
+    if (!await verifyTypedData({ ...payment.typedData, address: payment.authorization.from, signature })) {
+        throw new Error('Signature does not match the original payment authorization.');
+    }
+    if (payment.used)
+        throw new Error('This payment was already sent once. Check whether it was settled before you build a new one.');
+    payment.used = true; // before the request: a lost answer may still have been settled
+    return {
+        payment,
+        header: encodeXPaymentHeader({ x402Version: X402_VERSION, scheme: 'exact', network: payment.network, payload: { signature, authorization: payment.authorization } }),
+    };
+}
 async function handleX402Fetch(args) {
-    const url = String(args.url ?? '');
-    const method = String(args.method ?? 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET';
     const maxBodyChars = Math.min(100_000, Math.max(200, Number(args.maxBodyChars ?? 4000)));
+    if (args.xPaymentHeader !== undefined)
+        throw new Error('xPaymentHeader is no longer accepted. Pass paymentId and signature; the header is built and sent here.');
+    const paid = args.signature !== undefined || args.paymentId !== undefined ? await takePayment(args) : undefined;
+    // A paid request repeats the one that was asked to pay, whatever else is passed now.
+    const url = paid?.payment.url ?? String(args.url ?? '');
+    const method = paid?.payment.method ?? (String(args.method ?? 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET');
+    const body = paid ? paid.payment.body : args.body !== undefined ? String(args.body) : undefined;
     const headers = { accept: 'application/json' };
-    if (args.body !== undefined)
+    if (body !== undefined)
         headers['content-type'] = 'application/json';
-    if (args.xPaymentHeader)
-        headers['X-PAYMENT'] = String(args.xPaymentHeader);
+    if (paid)
+        headers['X-PAYMENT'] = paid.header;
+    const mayStillSettle = paid ? ` The payment may still be settled until ${new Date(Number(paid.payment.authorization.validBefore) * 1000).toISOString()}: check before you pay again.` : '';
     // publicFetch never follows redirects: the https/public-host check covers this URL only, and X-PAYMENT must not travel on.
     const signal = AbortSignal.timeout(30_000);
-    const res = await publicFetch(url, {
-        method,
-        headers,
-        body: args.body !== undefined ? String(args.body) : undefined,
-        signal,
-    }, { httpsOnly: true });
+    const res = await publicFetch(url, { method, headers, body, signal }, { httpsOnly: true }).catch((e) => {
+        throw paid ? new Error(`The signed payment was sent, but no answer came back (${e?.message ?? e}).${mayStillSettle}`) : e;
+    });
     if (res.status >= 300 && res.status < 400) {
-        return `HTTP ${res.status} redirect from ${url} to ${res.headers.get('location') ?? '(no Location)'} — not followed. Call x402_fetch on the target if you trust it.`;
+        return `HTTP ${res.status} redirect from ${url} to ${res.headers.get('location') ?? '(no Location)'} — not followed. Call x402_fetch on the target if you trust it.${mayStillSettle}`;
     }
-    const bodyText = await readBounded(res, 1_000_000, signal);
+    const bodyText = await readBounded(res, 1_000_000, signal).catch((e) => { throw paid ? new Error(`HTTP ${res.status}, but the answer could not be read (${e?.message ?? e}).${mayStillSettle}`) : e; });
     if (res.status !== 402) {
-        const paid = args.xPaymentHeader ? ' (paid via X-PAYMENT)' : '';
         return [
-            `HTTP ${res.status}${paid} — ${url}`,
+            `HTTP ${res.status}${paid ? ' (paid via X-PAYMENT)' : ''} — ${url}`,
             '',
             bodyText.slice(0, maxBodyChars) + (bodyText.length > maxBodyChars ? `\n… (${bodyText.length - maxBodyChars} more chars truncated)` : ''),
         ].join('\n');
     }
+    if (paid)
+        return `HTTP 402 from ${url}: the server did not accept the payment.${mayStillSettle}\n${bodyText.slice(0, 800)}`;
     // 402 — decode the challenge
     let challenge;
     try {
@@ -208,8 +248,7 @@ async function handleX402Fetch(args) {
     lines.push('');
     if (!args.from) {
         lines.push('Pass `from` (the payer wallet address) and `maxAtomicAmount` (your budget) to get the UNSIGNED EIP-3009 typed data to sign.');
-        lines.push('Flow: this tool (with from) → sign typed data in your wallet → chaingpt_x402_build_payment');
-        lines.push('(same requirements + authorization + signature) → re-call this tool with xPaymentHeader=<the header>.');
+        lines.push('Flow: this tool (with from) → sign the typed data in your wallet → this tool again with paymentId and signature.');
         lines.push('');
         lines.push('--- Raw PaymentRequirements ---');
         lines.push(JSON.stringify(req, null, 2));
@@ -219,18 +258,22 @@ async function handleX402Fetch(args) {
         lines.push(`Pass maxAtomicAmount (your budget in atomic units, e.g. ${req.maxAmountRequired} to accept this price) to build the payment.`);
         return lines.join('\n');
     }
+    const target = new URL(url);
+    if (!sameResource(req.resource, target))
+        throw new Error(`The terms are for another resource (${String(req.resource).slice(0, 200)}), not for ${url}; refusing to build the payment.`);
     // Build the unsigned payment for this exact challenge (custody-free — user signs).
-    const built = await handleBuildPayment({ from: String(args.from), requirements: req, maxAtomicAmount: args.maxAtomicAmount });
-    lines.push(built);
+    const built = await buildPayment({ from: String(args.from), requirements: req, maxAtomicAmount: args.maxAtomicAmount });
+    for (const [id, p] of payments)
+        if (Number(p.authorization.validBefore) <= Date.now() / 1000)
+            payments.delete(id);
+    payments.set(built.authorization.nonce, { ...built, url: target.href, method, body, used: false });
+    lines.push(built.text);
     lines.push('');
-    lines.push('--- PaymentRequirements (pass unchanged as `requirements`) ---');
-    lines.push(JSON.stringify(req));
-    lines.push('');
-    lines.push(`After signing: chaingpt_x402_build_payment from=${args.from} requirements=<above> authorization=<original> signature=<sig>`);
-    lines.push(`→ then re-call chaingpt_x402_fetch url=${url} xPaymentHeader=<X-PAYMENT value> to complete the paid request.`);
+    lines.push(`paymentId: ${built.authorization.nonce}`);
+    lines.push(`After signing: chaingpt_x402_fetch url=${url} paymentId=<above> signature=<sig>. It is sent to this URL only, once.`);
     return lines.join('\n');
 }
-async function handleBuildPayment(args) {
+async function buildPayment(args) {
     const from = String(args.from);
     if (!isAddress(from))
         throw new Error(`from is not a valid EVM address: ${from}`);
@@ -271,7 +314,7 @@ async function handleBuildPayment(args) {
     if (req && req.scheme !== 'exact')
         throw new Error('Only the exact EIP-3009 scheme is supported.');
     // The paying server chooses the price in `requirements`; the caller must state what it is willing to pay.
-    if (req && !args.signature) {
+    if (req) {
         if (!/^[0-9]+$/.test(String(args.maxAtomicAmount ?? ''))) {
             throw new Error(`The server asks for ${req.maxAmountRequired} atomic units of ${req.asset}. Pass maxAtomicAmount (your budget, atomic units) to build this payment.`);
         }
@@ -282,44 +325,16 @@ async function handleBuildPayment(args) {
     if (!/^[0-9]+$/.test(atomic) || BigInt(atomic) <= 0n)
         throw new Error('Payment amount must be a positive atomic integer.');
     const now = Math.floor(Date.now() / 1000);
-    if (args.signature && !args.authorization)
-        throw new Error('Pass the EXACT original authorization with the signature; rebuilding would change the nonce.');
-    const original = args.authorization;
-    if (original && (typeof original !== 'object' || String(original.from).toLowerCase() !== from.toLowerCase() || String(original.to).toLowerCase() !== payTo.toLowerCase() || String(original.value) !== atomic || !/^0x[0-9a-fA-F]{64}$/.test(original.nonce) || !/^[0-9]+$/.test(String(original.validAfter)) || !/^[0-9]+$/.test(String(original.validBefore))))
-        throw new Error('Authorization does not match the payer, recipient and amount.');
     // The server's maxTimeoutSeconds must not stretch a payment authorization beyond an hour.
-    const validBefore = original ? Number(original.validBefore) : now + Math.min(3600, Number(args.validForSeconds ?? req?.maxTimeoutSeconds ?? 600));
-    const validAfter = original ? Number(original.validAfter) : 0;
-    if (!Number.isSafeInteger(validBefore) || !Number.isSafeInteger(validAfter) || validBefore <= now || validAfter > now || validAfter < 0)
-        throw new Error('Invalid or expired payment validity window.');
-    if (validBefore - now > 3600)
-        throw new Error('Payment authorizations are limited to one hour of validity.');
-    const nonce = original?.nonce ?? freshNonce();
+    const validBefore = now + Math.min(3600, Number(args.validForSeconds ?? req?.maxTimeoutSeconds ?? 600));
+    if (!Number.isSafeInteger(validBefore) || validBefore <= now)
+        throw new Error('Invalid payment validity window.');
     const { typedData, digest, authorization } = buildTransferWithAuthorizationTypedData({
-        token, chainId, from, to: payTo, value: atomic, validAfter, validBefore, nonce,
+        token, chainId, from, to: payTo, value: atomic, validBefore,
     });
     // Serialize typed data with bigints as strings for display.
     const typedDataJson = JSON.stringify(typedData, (_k, v) => (typeof v === 'bigint' ? v.toString() : v), 2);
-    if (args.signature) {
-        if (!await verifyTypedData({ ...typedData, address: from, signature: String(args.signature) }))
-            throw new Error('Signature does not match the original payment authorization.');
-        const payload = {
-            x402Version: X402_VERSION,
-            scheme: 'exact',
-            network,
-            payload: { signature: String(args.signature), authorization },
-        };
-        const header = encodeXPaymentHeader(payload);
-        return [
-            `=== x402 X-PAYMENT header (signed) ===`,
-            `network: ${network}  token: ${token.name}${unknownNote} (${token.address})`,
-            `amount:  ${formatAtomic(atomic, token.decimals)}  to: ${payTo}`,
-            ``,
-            `Set this request header and retry the original request:`,
-            `X-PAYMENT: ${header}`,
-        ].join('\n');
-    }
-    return [
+    const text = [
         `=== x402 payment — UNSIGNED EIP-712 (sign this) ===`,
         `network:  ${network} (chainId ${chainId})`,
         `token:    ${token.name} v${token.version} @ ${token.address}${unknownNote}`,
@@ -331,13 +346,14 @@ async function handleBuildPayment(args) {
         ``,
         `--- Typed data to sign (eth_signTypedData_v4) ---`,
         typedDataJson,
-        ``,
-        '--- Authorization (pass unchanged with the signature) ---',
-        JSON.stringify(authorization),
-        ``,
-        `Custody-free: sign this with the payer wallet (or the agent wallet), then re-call`,
-        `chaingpt_x402_build_payment with the same args + authorization=<original> + signature=0x… to get the X-PAYMENT header.`,
     ].join('\n');
+    return { text, network, typedData, authorization };
+}
+async function handleBuildPayment(args) {
+    if (args.signature !== undefined || args.authorization !== undefined) {
+        throw new Error('Signed payments are only sent by chaingpt_x402_fetch, to the URL that asked for them. Start there with url, from and maxAtomicAmount.');
+    }
+    return `${(await buildPayment(args)).text}\n\nPreview only. To pay for a URL, start with chaingpt_x402_fetch: it builds the payment for that URL and sends it there once signed.`;
 }
 async function handleFacilitator(args) {
     const base = String(args.facilitatorUrl).replace(/\/+$/, '');
@@ -351,6 +367,9 @@ async function handleFacilitator(args) {
     if (action === 'verify' || action === 'settle') {
         if (!args.paymentPayload || !args.paymentRequirements) {
             throw new Error(`${action} requires both paymentPayload and paymentRequirements.`);
+        }
+        if (payments.has(String(args.paymentPayload?.payload?.authorization?.nonce).toLowerCase())) {
+            throw new Error('This payment was built here for a URL and is only sent there, by chaingpt_x402_fetch. verify and settle are for payments you receive.');
         }
         const res = await publicJson(`${base}/${action}`, {
             method: 'POST',

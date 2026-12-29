@@ -56,6 +56,7 @@ export async function httpJson(url, opts = {}) {
         const hasBody = opts.body !== undefined;
         const res = await fetch(url, {
             method: opts.method ?? 'GET',
+            redirect: 'manual', // a 3xx is reported like any other failure: only the address asked for is contacted
             headers: {
                 accept: 'application/json',
                 'user-agent': USER_AGENT,

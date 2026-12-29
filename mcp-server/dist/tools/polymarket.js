@@ -441,6 +441,7 @@ export async function handlePolymarketTool(name, args) {
             try {
                 res = await fetch('https://clob.polymarket.com/order', {
                     method: 'POST',
+                    redirect: 'manual',
                     headers,
                     body,
                     signal: ac.signal,
