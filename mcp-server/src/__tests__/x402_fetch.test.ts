@@ -194,8 +194,8 @@ describe('a signed payment goes to the URL that asked for it, once', () => {
     const { paymentId, signature } = await challenged();
     fetchMock.mockRejectedValue(new Error('timeout'));
     const both = await Promise.all([call({ url: URL_, paymentId, signature }), call({ url: URL_, paymentId, signature })]);
-    expect(both.filter((t) => /may still be settled/.test(t))).toHaveLength(1);
-    expect(both.filter((t) => /already sent once/.test(t))).toHaveLength(1);
+    expect(both.filter((t) => /request with the signed payment did not complete \(timeout\).*may still be settled/.test(t))).toHaveLength(1);
+    expect(both.filter((t) => /already tried once/.test(t))).toHaveLength(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 

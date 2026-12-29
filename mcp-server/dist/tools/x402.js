@@ -73,7 +73,7 @@ export const x402Tools = [
                 body: { type: 'string', description: 'Request body for POST (sent as application/json).' },
                 from: { type: 'string', description: "Payer address (0x…). Enables building the unsigned typed data on a 402." },
                 maxAtomicAmount: { type: 'string', pattern: '^[0-9]+$', description: 'Your budget in atomic token units. Required to build a payment for a 402: a price above it is refused.' },
-                option: { type: 'integer', minimum: 0, description: 'Which payment option of the 402 answer to use, by its number in the list. Default: the first one that can be paid here.' },
+                option: { type: 'integer', minimum: 0, description: 'Which payment option of the 402 answer to use, by its number in the list. Default: the first one that can be paid here. Set and confirm maxAtomicAmount again for the option chosen: another token can count in other units.' },
                 paymentId: { type: 'string', pattern: '^0x[0-9a-fA-F]{64}$', description: 'From the 402 answer of this tool. With signature, completes the paid request.' },
                 signature: { type: 'string', pattern: '^0x[0-9a-fA-F]+$', description: 'Signature of the typed data from the 402 answer. Sends the payment to the same url, method and body, once.' },
                 maxBodyChars: { type: 'number', description: 'Truncate the response body in the output. Default 4000.', default: 4000 },
@@ -185,7 +185,7 @@ async function takePayment(args) {
         throw new Error('Signature does not match the original payment authorization.');
     }
     if (payment.used)
-        throw new Error('This payment was already sent once. Check whether it was settled before you build a new one.');
+        throw new Error('This payment was already tried once. Check whether it was settled before you build a new one.');
     payment.used = true; // before the request: a lost answer may still have been settled
     return {
         payment,
@@ -210,7 +210,7 @@ async function handleX402Fetch(args) {
     // publicFetch never follows redirects: the https/public-host check covers this URL only, and X-PAYMENT must not travel on.
     const signal = AbortSignal.timeout(30_000);
     const res = await publicFetch(url, { method, headers, body, signal }, { httpsOnly: true }).catch((e) => {
-        throw paid ? new Error(`The signed payment was sent, but no answer came back (${e?.message ?? e}).${mayStillSettle}`) : e;
+        throw paid ? new Error(`The request with the signed payment did not complete (${e?.message ?? e}).${mayStillSettle}`) : e;
     });
     if (res.status >= 300 && res.status < 400) {
         return `HTTP ${res.status} redirect from ${url} to ${res.headers.get('location') ?? '(no Location)'} — not followed. Call x402_fetch on the target if you trust it.${mayStillSettle}`;

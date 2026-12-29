@@ -1,27 +1,20 @@
 import { jsonRpcFallback } from './http.js';
 import { toEventSelector } from 'viem';
 type Proof = (rpc: string[]) => Promise<string | null>; // the block hash one node vouches for, or null
-/** Every address of a host, in the order given: they stand in for each other, but count as one host. */
-function byHost(rpcs: string[]): Map<string, string[]> {
-  const hosts = new Map<string, string[]>();
-  for (const url of rpcs) {
-    const host = new URL(url).hostname.toLowerCase();
-    hosts.set(host, [...(hosts.get(host) ?? []), url]);
-  }
-  return hosts;
-}
+const hostOf = (url: string) => new URL(url).hostname.toLowerCase();
 /** Without two hosts a hold could never be released, so nothing is signed there in the first place. */
-export const canConfirm = (rpcs: string[]): boolean => byHost(rpcs).size >= 2;
+export const canConfirm = (rpcs: string[]): boolean => new Set(rpcs.map(hostOf)).size >= 2;
 /**
  * An inclusion/confirmation timeout must not release a pending safety hold, and neither may one node on its own word: two
- * nodes on different hosts have to name the same finalized block, and no node another one. With fewer hosts, or nodes
- * without finalized-block support, the hold stays for administrator recovery.
+ * different hosts have to name the same finalized block, and no node another one. Each address is asked on its own; several
+ * on one host count as one. With fewer hosts, or nodes without finalized-block support, the hold stays for administrator
+ * recovery.
  */
 async function agreed(rpcs: string[], proof: Proof): Promise<boolean> {
-  const hosts = byHost(rpcs);
-  if (hosts.size < 2) return false;
-  const answers = (await Promise.all([...hosts.values()].map((urls) => proof(urls).catch(() => null)))).filter((h) => h !== null);
-  return answers.length >= 2 && new Set(answers).size === 1;
+  if (!canConfirm(rpcs)) return false;
+  const answers = await Promise.all(rpcs.map(async (url) => ({ host: hostOf(url), block: await proof([url]).catch(() => null) })));
+  const proofs = answers.filter(({ block }) => block !== null);
+  return new Set(proofs.map(({ host }) => host)).size >= 2 && new Set(proofs.map(({ block }) => block)).size === 1;
 }
 
 export async function finalizedEvmReceipt(rpcs: string[], hash: string): Promise<boolean> {
