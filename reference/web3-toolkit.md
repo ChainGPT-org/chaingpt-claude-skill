@@ -64,7 +64,7 @@ Live market data for a token by symbol or address. The most common "research thi
 }
 ```
 
-Returns top pair by 24h volume: price, 24h change, 24h volume, liquidity, market cap, FDV, DEX, pair address.
+Returns the top pair by 24h volume that shows this token's own price (or says that there is none): price, 24h change, 24h volume, liquidity, market cap, FDV, DEX, pair address.
 
 Direct API: `https://api.dexscreener.com/latest/dex/tokens/{address}` or `/search?q={query}`. No key, ~60 rps.
 

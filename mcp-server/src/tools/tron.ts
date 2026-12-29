@@ -1,5 +1,6 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { httpJson } from '../lib/http.js';
+import { pricesAsked } from '../lib/asked-token.js';
 import {
   isTronAddress,
   tronToEvmAddress,
@@ -324,11 +325,12 @@ export async function handleTronTool(name: string, args: Record<string, unknown>
       case 'chaingpt_tron_research_token': {
         const { address, symbol } = await resolveToken('mainnet', String(a.token ?? ''));
         const pairs = await httpJson<any[]>(`https://api.dexscreener.com/token-pairs/v1/tron/${address}`);
-        if (!Array.isArray(pairs) || pairs.length === 0) return text(`No DexScreener pairs found for ${symbol} (${address}) on Tron.`);
-        const top = pairs.sort((x, y) => (y.liquidity?.usd ?? 0) - (x.liquidity?.usd ?? 0)).slice(0, 3);
+        const priced = Array.isArray(pairs) ? pairs.filter((p) => pricesAsked(p, address)) : [];
+        if (priced.length === 0) return text(`No DexScreener price found for ${symbol} (${address}) on Tron.`);
+        const top = priced.sort((x, y) => (y.liquidity?.usd ?? 0) - (x.liquidity?.usd ?? 0)).slice(0, 3);
         const lines = [`DexScreener — ${symbol} (${address})`, ''];
         for (const p of top) {
-          lines.push(`${p.baseToken?.symbol}/${p.quoteToken?.symbol} on ${p.dexId}: $${p.priceUsd ?? '?'} · liq $${Math.round(p.liquidity?.usd ?? 0).toLocaleString()} · 24h vol $${Math.round(p.volume?.h24 ?? 0).toLocaleString()}`);
+          lines.push(`${p.baseToken?.symbol}/${p.quoteToken?.symbol} on ${p.dexId}: $${p.priceUsd ?? '?'} per ${p.baseToken.symbol} · liq $${Math.round(p.liquidity?.usd ?? 0).toLocaleString()} · 24h vol $${Math.round(p.volume?.h24 ?? 0).toLocaleString()}`);
         }
         return text(lines.join('\n'));
       }

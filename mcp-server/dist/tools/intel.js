@@ -1,6 +1,7 @@
 import { AINews } from '@chaingpt/ainews';
 import { ALL_CHAIN_SLUGS, resolveChain } from '../lib/chains.js';
 import { httpJson } from '../lib/http.js';
+import { isTokenAddress, pricesAsked } from '../lib/asked-token.js';
 /**
  * AI-enriched intel tools — the strategic differentiator of this expansion.
  *
@@ -114,7 +115,7 @@ export async function handleIntelTool(name, args) {
                 return { content: [{ type: 'text', text: 'Error: query is required.' }] };
             const chain = resolveChain(args.chain);
             const newsLimit = Math.min(Number(args.newsLimit ?? 5), 30);
-            const isAddress = /^0x[0-9a-fA-F]{40}$/.test(query) || /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(query);
+            const isAddress = isTokenAddress(query);
             // 1. Market data via DexScreener
             const dsUrl = isAddress
                 ? `${DEXSCREENER_BASE}/tokens/${query}`
@@ -125,6 +126,7 @@ export async function handleIntelTool(name, args) {
                 pairs = dsRes.pairs ?? [];
                 if (chain)
                     pairs = pairs.filter((p) => p.chainId === chain.dexscreener);
+                pairs = pairs.filter((p) => pricesAsked(p, query));
                 pairs.sort((a, b) => (b.volume?.h24 ?? 0) - (a.volume?.h24 ?? 0));
             }
             catch {
@@ -195,7 +197,7 @@ export async function handleIntelTool(name, args) {
                     lines.push(`  Contract:          ${contract}`);
             }
             else {
-                lines.push('  (no DexScreener data)');
+                lines.push('  (no DexScreener price for this token)');
             }
             lines.push('');
             lines.push('▎ Security');

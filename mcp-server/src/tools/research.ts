@@ -1,6 +1,7 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { ALL_CHAIN_SLUGS, CHAINS, resolveChain } from '../lib/chains.js';
 import { httpJson } from '../lib/http.js';
+import { isTokenAddress, pricesAsked } from '../lib/asked-token.js';
 
 /**
  * Token research tools backed by DexScreener (no key required, ~60 rps).
@@ -53,7 +54,7 @@ export const researchTools: Tool[] = [
           type: 'string',
           description:
             'Either a contract address (0x… on EVM, base58 on Solana) or a token symbol like "WIF" or "CGPT". ' +
-            'Symbol searches return the top match across all chains.',
+            'Prefer the address: several tokens can share a symbol. Only a price of this very token is shown.',
         },
         chain: {
           type: 'string',
@@ -120,7 +121,7 @@ function formatPair(p: DexScreenerPair, idx?: number): string[] {
   lines.push(
     `${prefix}${p.baseToken.symbol}/${p.quoteToken.symbol} on ${p.chainId} via ${p.dexId}`
   );
-  if (p.priceUsd) lines.push(`   Price (USD):    $${Number(p.priceUsd).toPrecision(6)}`);
+  if (p.priceUsd) lines.push(`   Price (USD):    $${Number(p.priceUsd).toPrecision(6)} per ${p.baseToken.symbol} (${p.baseToken.address})`);
   if (p.priceChange?.h24 !== undefined)
     lines.push(`   24h change:     ${p.priceChange.h24 >= 0 ? '+' : ''}${p.priceChange.h24.toFixed(2)}%`);
   if (p.volume?.h24 !== undefined)
@@ -155,7 +156,7 @@ export async function handleResearchTool(
       if (!query) return { content: [{ type: 'text', text: 'Error: query is required.' }] };
       const chain = resolveChain(args.chain as string | undefined);
 
-      const isAddress = /^0x[0-9a-fA-F]{40}$/.test(query) || /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(query);
+      const isAddress = isTokenAddress(query);
       const url = isAddress
         ? `${DEXSCREENER_BASE}/tokens/${query}`
         : `${DEXSCREENER_BASE}/search?q=${encodeURIComponent(query)}`;
@@ -168,6 +169,17 @@ export async function handleResearchTool(
           content: [{
             type: 'text',
             text: `No DexScreener pairs found for "${query}"${chain ? ` on ${chain.name}` : ''}.`,
+          }],
+        };
+      }
+      const found = pairs.length;
+      pairs = pairs.filter((p) => pricesAsked(p, query));
+      if (pairs.length === 0) {
+        return {
+          content: [{
+            type: 'text',
+            text: `No price for "${query}"${chain ? ` on ${chain.name}` : ''}: the ${found} DexScreener pair(s) found only show prices of other tokens. ` +
+              (isAddress ? 'Use another price source.' : 'Ask again with the contract address.'),
           }],
         };
       }
