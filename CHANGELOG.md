@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.28.1] - 2026-12-29
+### Fixed
+- `chaingpt_research_token`, `chaingpt_intel_token` and `chaingpt_tron_research_token` show the price of the token that was asked for, or say that there is none. Prices name their token.
+
 ## [1.28.0] - 2026-12-29
 ### Changed
 - The 1inch, CoW, OpenOcean, Jupiter and Across builders require `minAmountOut`, the least output you accept, in the output token's smallest unit.
