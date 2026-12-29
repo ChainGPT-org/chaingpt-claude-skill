@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { httpJson } from '../lib/http.js';
 import { buildOrder, orderBinding } from '../lib/polymarket-sign.js';
@@ -39,6 +40,28 @@ describe('httpJson body limits', () => {
     const { body } = stream(new Uint8Array(4096).fill(0x20), 1000);
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body, { status: 200, headers: { 'content-length': '10' } }));
     await expect(httpJson('https://api.example.test/lies', { maxBytes: 100_000 })).rejects.toThrow(/exceeds 100000 bytes/);
+  });
+
+  it.each([200, 502])('limits a compressed answer (HTTP %i) by its unpacked size', async status => {
+    const packed = gzipSync(Buffer.alloc(32 * 1024 * 1024, 0x20)); // about 32 KB on the wire
+    expect(packed.length).toBeLessThan(64 * 1024);
+    const server = createServer((_req, res) => { res.writeHead(status, { 'content-encoding': 'gzip', ...(status === 200 ? { 'content-length': packed.length } : { 'transfer-encoding': 'chunked' }) }); res.end(packed); });
+    const port = await new Promise<number>(resolve => server.listen(0, '127.0.0.1', () => resolve((server.address() as { port: number }).port)));
+    let read = 0;
+    const real = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      const res = await real(url, init);
+      const count = new TransformStream<Uint8Array, Uint8Array>({ transform(chunk, c) { read += chunk.byteLength; c.enqueue(chunk); } });
+      return new Response(res.body!.pipeThrough(count), { status: res.status, statusText: res.statusText, headers: res.headers });
+    });
+    try {
+      await expect(httpJson(`http://127.0.0.1:${port}/packed`, { maxBytes: 1024 * 1024 })).rejects.toThrow(status === 200 ? /exceeds 1048576 bytes/ : /^HTTP 502 /);
+      expect(read).toBeGreaterThan(packed.length); // it really was unpacked
+      expect(read).toBeLessThan(4 * 1024 * 1024);
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
   });
 
   it('bounds an error body too, and shows only its start', async () => {
