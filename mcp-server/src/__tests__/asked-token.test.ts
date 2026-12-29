@@ -67,11 +67,28 @@ describe('A price is only shown for the token asked for', () => {
     expect(await text(handleTronTool('chaingpt_tron_research_token', { token: 'USDT' }))).toContain('No DexScreener price found');
   });
 
+  it.each([['BTC', 'WBTC'], ['BTC', 'BTCB'], ['$eth', 'WETH'], ['BNB', 'WBNB'], ['POL', 'WPOL'], ['AVAX', 'WAVAX']])(
+    'asked for %s, shows the traded %s and not a small token with the same symbol', async (query, wrapped) => {
+      const real = { address: OTHER, symbol: wrapped, name: 'Wrapped' }, fake = { address: ASKED, symbol: query.replace('$', ''), name: 'Fake' };
+      answer([pair(fake, asked, '777', 20_000), pair(real, asked, '2', 9_000_000)]);
+      const out = await text(handleResearchTool('chaingpt_research_token', { query }));
+      expect(out).toContain(`$2.00000 per ${wrapped} (${OTHER})`);
+      expect(out).not.toContain('777');
+    });
+
+  it('gives no other symbol a wrapped variant', async () => {
+    answer([pair({ address: OTHER, symbol: 'WASK', name: 'Wrapped' }, asked, '777', 9_000_000), pair(asked, other, '2', 20_000)]);
+    expect(await text(handleResearchTool('chaingpt_research_token', { query: 'ASK' }))).toContain(`$2.00000 per ASK (${asked.address})`);
+    expect(pricesAsked({ baseToken: { symbol: 'BTC' } }, 'WBTC')).toBe(false);
+    expect(pricesAsked({ baseToken: { symbol: 'ASK' } }, 'constructor')).toBe(false);
+  });
+
   it('tells base58 addresses apart by upper and lower case, and never matches an address against a symbol', () => {
     expect(pricesAsked({ baseToken: { address: TRON_ASKED } }, TRON_ASKED)).toBe(true);
     expect(pricesAsked({ baseToken: { address: TRON_ASKED.toLowerCase() } }, TRON_ASKED)).toBe(false);
     expect(pricesAsked({ baseToken: { address: OTHER, symbol: ASKED, name: TRON_ASKED } }, ASKED)).toBe(false);
     expect(pricesAsked({ baseToken: { address: OTHER, symbol: ASKED, name: TRON_ASKED } }, TRON_ASKED)).toBe(false);
     expect(pricesAsked({}, 'ASK')).toBe(false);
+    expect(pricesAsked({ baseToken: { symbol: 'ASK' } }, '$')).toBe(false); // the pair has no name
   });
 });
