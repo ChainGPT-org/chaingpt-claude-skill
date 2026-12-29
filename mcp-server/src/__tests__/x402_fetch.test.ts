@@ -208,7 +208,7 @@ describe('a signed payment goes to the URL that asked for it, once', () => {
   it('expires with its authorization', async () => {
     const { paymentId, signature } = await challenged();
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000);
-    expect(await call({ url: URL_, paymentId, signature })).toMatch(/No open payment/);
+    expect(await call({ url: URL_, paymentId, signature })).toMatch(/No open payment.*check whether it was settled before you pay again/);
   });
 
   it('terms for another resource build no payment; http behind a proxy is the same resource', async () => {

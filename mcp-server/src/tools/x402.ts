@@ -198,7 +198,7 @@ function sameResource(resource: unknown, url: URL): boolean {
 async function takePayment(args: any): Promise<{ payment: Payment; header: string }> {
   const payment = payments.get(String(args.paymentId ?? '').toLowerCase());
   if (!payment || Number(payment.authorization.validBefore) <= Date.now() / 1000) {
-    throw new Error('No open payment with this paymentId (unknown, expired, or the server was restarted). Call again without signature to get a new one.');
+    throw new Error('No open payment with this paymentId (unknown, expired, or the server was restarted). If you already sent its signature, check whether it was settled before you pay again. Otherwise call again without paymentId and signature to get a new one.');
   }
   if (new URL(String(args.url)).href !== payment.url) throw new Error(`This payment belongs to ${payment.url} and is not sent anywhere else.`);
   const signature = String(args.signature) as Hex;

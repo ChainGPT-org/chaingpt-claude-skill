@@ -33,7 +33,7 @@ Fast path — one tool drives the loop:
 2. Sign the typed data in the payer's wallet.
 3. `chaingpt_x402_fetch url=<same resource> paymentId=<from step 1> signature=0x…` → the paid response.
 
-The signed payment goes only to the URL, method and body of step 1, and only once. If no answer comes back, it may still be settled: check before you pay again. After a restart of the MCP server, start again at step 1.
+The signed payment goes only to the URL, method and body of step 1, and only once. If no answer comes back, it may still be settled: check before you pay again. That also holds when the `paymentId` has expired or the MCP server was restarted: if step 3 was already called, check first, then start again at step 1.
 
 A signature names no URL, so whoever holds it can spend it. Never pass it to anything but step 3.
 

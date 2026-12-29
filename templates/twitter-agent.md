@@ -47,6 +47,7 @@ script into a shell.
 Commit the lockfile, then install exactly what it names:
 
 ```bash
+cd path/to/your-fork
 bun install --frozen-lockfile
 ```
 
