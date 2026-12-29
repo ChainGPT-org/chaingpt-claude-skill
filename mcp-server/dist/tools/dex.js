@@ -2,6 +2,7 @@ import { decodeFunctionData, encodeFunctionData, parseUnits, formatUnits } from 
 import { PublicKey, VersionedTransaction } from '@solana/web3.js';
 import { CHAINS, resolveChain, rpcEndpoints } from '../lib/chains.js';
 import { httpJson, jsonRpcFallback } from '../lib/http.js';
+import { MIN_AMOUNT_OUT, minAmountOut, requireAtLeast } from '../lib/min-amount-out.js';
 import { checkedDecimals, fetchErc20Decimals } from '../lib/agent-erc20.js';
 /**
  * Tier-3a DEX trading on mainnet. Custody-free.
@@ -156,6 +157,7 @@ function checkOpenOceanSwap(data, want) {
         || value !== (want.inToken === NATIVE_ADDR ? want.amount : 0n)) {
         throw new Error('OpenOcean swap calldata does not match the requested tokens, amount, receivers, flags, minimum output or value; refusing to build it.');
     }
+    requireAtLeast(desc.minReturnAmount, want.floor, 'OpenOcean');
 }
 // Solana programs a Jupiter swap transaction may call.
 const JUPITER_V6 = 'JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4';
@@ -250,6 +252,7 @@ function checkJupiterSwap(b64, want) {
             if (data.length < 27 || tail.readBigUInt64LE(0) !== want.amount || tail.readBigUInt64LE(8) < want.quotedOut || tail.readUInt16LE(16) > want.slippageBps || tail[18] !== 0) {
                 throw refusal('the route amount, quoted output, slippage or platform fee differs from the request');
             }
+            requireAtLeast((tail.readBigUInt64LE(8) * BigInt(10_000 - tail.readUInt16LE(16))) / 10000n, want.floor, 'Jupiter');
             routes++;
         }
         else {
@@ -301,6 +304,7 @@ export const dexTools = [
                 amountIn: { type: 'string', description: 'Decimal amount of input token.' },
                 slippageBps: { type: 'integer', minimum: 0, maximum: 5000, description: 'Max slippage in bps. Default 100.', default: 100 },
                 account: { type: 'string', description: 'The wallet that will sign + broadcast (0x…).' },
+                minAmountOut: MIN_AMOUNT_OUT,
                 gasPriceGwei: { type: 'number' },
                 acknowledgeMainnet: {
                     type: 'boolean',
@@ -309,7 +313,7 @@ export const dexTools = [
                         'chaingpt_risk_token on the outToken and chaingpt_dex_quote to surface price impact.',
                 },
             },
-            required: ['network', 'inToken', 'outToken', 'amountIn', 'account'],
+            required: ['network', 'inToken', 'outToken', 'amountIn', 'account', 'minAmountOut'],
         },
     },
     {
@@ -376,12 +380,13 @@ export const dexTools = [
                 decimalsIn: { type: 'number', default: 9 },
                 decimalsOut: { type: 'number', description: 'Decimals of the OUTPUT token. Display only.' },
                 slippageBps: { type: 'integer', minimum: 0, maximum: 5000, default: 50 },
+                minAmountOut: MIN_AMOUNT_OUT,
                 acknowledgeMainnet: {
                     type: 'boolean',
                     description: 'You must pass true. Solana mainnet swaps are irreversible.',
                 },
             },
-            required: ['userPublicKey', 'inputMint', 'outputMint', 'amountIn'],
+            required: ['userPublicKey', 'inputMint', 'outputMint', 'amountIn', 'minAmountOut'],
         },
     },
 ];
@@ -435,6 +440,7 @@ export async function handleDexTool(name, args) {
             }
             const account = args.account || '0x0000000000000000000000000000000000000000';
             const path = name === 'chaingpt_dex_build_swap_tx' ? 'swap' : 'quote';
+            const floor = path === 'swap' ? minAmountOut(args) : 0n;
             if (path === 'swap' && (!/^0x[0-9a-fA-F]{40}$/.test(account) || /^0x0{40}$/.test(account))) {
                 throw new Error('account must be the 0x address of the wallet that will sign the swap.');
             }
@@ -509,9 +515,10 @@ export async function handleDexTool(name, args) {
                 lines.push(`Route:           ${data.dexes.slice(0, 5).map((d) => oneLine(d?.dexCode ?? d)).join(' → ')}`);
             }
             if (name === 'chaingpt_dex_build_swap_tx') {
-                checkOpenOceanSwap(data, { inToken, outToken, amount: amountRaw, account, minOut: minOutRaw });
+                checkOpenOceanSwap(data, { inToken, outToken, amount: amountRaw, account, minOut: minOutRaw, floor });
                 const gas = swapGas(data.estimatedGas);
                 lines.push(`Max network fee: ${formatUnits(gas * resolvedGasPrice, 18)} ${CHAINS[network]?.native ?? 'native coin'} (gas limit × gas price; some layer-2 networks add a data fee)`);
+                lines.push(`Your minimum:    ${formatUnits(floor, outDecimals)} ${oneLine(data.outToken?.symbol)} (minAmountOut)`);
                 lines.push('Compare the expected amount with a second source before you sign.');
                 const tx = {
                     chainId: CHAINS[network]?.chainId,
@@ -633,6 +640,7 @@ export async function handleDexTool(name, args) {
             const amountIn = String(args.amountIn || '');
             const decimalsIn = Number(args.decimalsIn ?? 9);
             const slippageBps = Number(args.slippageBps ?? 50);
+            const floor = name === 'chaingpt_dex_jupiter_build_swap_tx' && args.acknowledgeMainnet === true ? minAmountOut(args) : 0n;
             const rawAmount = parseUnits(amountIn, decimalsIn).toString();
             const quoteUrl = `${JUPITER_BASE}/quote?inputMint=${inputMint}&outputMint=${outputMint}` +
                 `&amount=${rawAmount}&slippageBps=${slippageBps}`;
@@ -695,7 +703,8 @@ export async function handleDexTool(name, args) {
             const swapTransaction = swap?.swapTransaction;
             if (typeof swapTransaction !== 'string' || !swapTransaction)
                 throw new Error('Jupiter returned no swapTransaction.');
-            checkJupiterSwap(swapTransaction, { user: userPublicKey, inputMint, outputMint, amount: BigInt(rawAmount), slippageBps, quotedOut: BigInt(quote.outAmount) });
+            checkJupiterSwap(swapTransaction, { user: userPublicKey, inputMint, outputMint, amount: BigInt(rawAmount), slippageBps, quotedOut: BigInt(quote.outAmount), floor });
+            lines.push(`Your minimum:    ${floor} raw units (minAmountOut)`);
             lines.push('');
             lines.push('--- Serialized swap transaction (base64) ---');
             lines.push(swapTransaction);
