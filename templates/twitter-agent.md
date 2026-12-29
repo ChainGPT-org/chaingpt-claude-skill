@@ -32,15 +32,15 @@ my-crypto-agent/
 
 ### 1. Only for a fork the user already has
 
-The AgenticOS repository is archived and can't be cloned any more, so there is nothing to install from it. Don't fetch a
-copy from anywhere else: it would run next to your X, ChainGPT and encryption keys. Build a new agent on the ChainGPT LLM
+The AgenticOS repository is archived and can't be cloned any more, so there is nothing to install from it. Don't fetch
+someone else's copy: it would run next to your X, ChainGPT and encryption keys. Build a new agent on the ChainGPT LLM
 API instead (`reference/llm-chatbot.md`). The steps below are for a
 fork the user already has. Without one, stop here and tell them.
 
 ### 2. Install Bun Runtime
 
-Install one fixed Bun version with a package manager, for example `npm install -g bun@<version>`. Don't pipe a downloaded
-script into a shell.
+Install one fixed Bun version with a package manager, for example `npm install -g bun@YOUR_BUN_VERSION`. Replace
+`YOUR_BUN_VERSION` with the version your fork runs on, here and on the server. Don't pipe a downloaded script into a shell.
 
 ### 3. Install Dependencies
 
@@ -296,7 +296,7 @@ Available category IDs for subscription:
 # On your server
 git clone https://github.com/YOUR_USER/my-crypto-agent.git
 cd my-crypto-agent
-npm install -g bun@<version>
+npm install -g bun@YOUR_BUN_VERSION
 bun install --frozen-lockfile
 
 # Use PM2 or systemd for process management

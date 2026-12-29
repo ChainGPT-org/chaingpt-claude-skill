@@ -53,8 +53,9 @@ from its own quote protects nothing.
 prices from DexScreener, by chain and address, and refuse a quote more than 5% below them. Your slippage comes on top of
 that. Large trades in small pools and small orders with high fees can be refused for the same reason. The builder shows
 a warning when the quote is more than 5% above the second price, and when there is none (the token isn't listed, its
-pools have less than $10,000 in them or in 24-hour trading, their prices disagree, or nothing answers). Then only your
-`minAmountOut` protects you. The bridge builder (Across) has no such comparison.
+pools have less than $10,000 in them or in 24-hour trading, their two middle prices are more than 5% apart, or nothing
+answers). Then only your `minAmountOut` protects you. With three or more pools, a single odd price is ignored without a
+warning. The bridge builder (Across) has no such comparison.
 
 Swap builders (1inch, CoW) refuse a `slippageBps` above the admin's `maxSwapSlippageBps` (default 300 = 3%), so an
 agent can't ask for 50%. Fee-on-transfer output tokens are checked at the router, not on receipt.

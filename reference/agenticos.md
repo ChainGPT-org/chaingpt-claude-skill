@@ -30,8 +30,8 @@ PASSWORD_AUTH=
 
 ## Installation
 
-The AgenticOS repository is archived and can't be cloned any more, so there is nothing to install from it. Don't fetch a
-copy from anywhere else: it would run next to your X, ChainGPT and encryption keys. Build a new agent on the ChainGPT LLM
+The AgenticOS repository is archived and can't be cloned any more, so there is nothing to install from it. Don't fetch
+someone else's copy: it would run next to your X, ChainGPT and encryption keys. Build a new agent on the ChainGPT LLM
 API instead (`reference/llm-chatbot.md`).
 
 If you already run your own fork: commit its lockfile, install with `bun install --frozen-lockfile`, and start it the

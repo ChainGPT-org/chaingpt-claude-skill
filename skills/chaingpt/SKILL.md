@@ -181,8 +181,8 @@ res.data.forEach(a => console.log(`${a.title} — ${a.url}`));
 
 TypeScript/Bun framework for autonomous X/Twitter agents posting Web3 content.
 
-The AgenticOS repository is archived and can't be cloned any more, so there is nothing to install from it. Don't fetch a
-copy from anywhere else: it would run next to your X, ChainGPT and encryption keys. Build a new agent on the ChainGPT LLM
+The AgenticOS repository is archived and can't be cloned any more, so there is nothing to install from it. Don't fetch
+someone else's copy: it would run next to your X, ChainGPT and encryption keys. Build a new agent on the ChainGPT LLM
 API instead (`reference/llm-chatbot.md`).
 
 > For people who already run a fork (env vars, webhook config, deployment): `reference/agenticos.md`
