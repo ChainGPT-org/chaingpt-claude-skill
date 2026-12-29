@@ -323,7 +323,8 @@ describe('The admin slippage cap', () => {
     expect((await handleAggregatorTool('chaingpt_dex_1inch_swap_tx', { ...args, slippageBps: 5000 })).content[0].text).toMatch(/above the admin cap of 300/);
     expect(fetch).not.toHaveBeenCalled();
     expect(() => readFileSync(join(dir, 'missing.json'))).toThrow();
-    fetch.mockResolvedValueOnce(new Response(JSON.stringify({ dstAmount: '50000000000000000', tx: { from: WALLET, to: ROUTER, data: swapData({ minReturnAmount: 48_500_000_000_000_000n }), value: '0' } }), { status: 200 }));
+    fetch.mockImplementation(async () => new Response('[]')).mockResolvedValueOnce( // no second price
+      new Response(JSON.stringify({ dstAmount: '50000000000000000', tx: { from: WALLET, to: ROUTER, data: swapData({ minReturnAmount: 48_500_000_000_000_000n }), value: '0' } }), { status: 200 }));
     expect((await handleAggregatorTool('chaingpt_dex_1inch_swap_tx', { ...args, slippageBps: 300 })).content[0].text).toContain('Unsigned transaction');
   });
 
