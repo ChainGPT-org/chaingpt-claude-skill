@@ -46,8 +46,8 @@ app.use(express.static('.'));
  * `new EventSource('/sse/chat?q=' + encodeURIComponent(question))`.
  */
 app.get('/sse/chat', async (req, res) => {
-  // Another website open in the same browser can reach localhost too.
-  if (req.get('sec-fetch-site') === 'cross-site') {
+  // Other pages in the same browser can reach localhost too: from another site, another local port, or a name that points here.
+  if (!['localhost', '127.0.0.1'].includes(req.hostname) || ['cross-site', 'same-site'].includes(req.get('sec-fetch-site'))) {
     res.status(403).json({ error: 'open client.html from this server' });
     return;
   }

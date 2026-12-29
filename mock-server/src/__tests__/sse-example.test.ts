@@ -27,11 +27,13 @@ it('the SSE example answers its own page only, on this computer only', async () 
     let err = '';
     child.stderr.on('data', (d) => { err += d; });
     await new Promise<void>((ready, failed) => { child.stdout.once('data', () => ready()); child.once('exit', () => failed(new Error(err))); });
-    const ask = (site: string) => request(`http://127.0.0.1:${port}`).get('/sse/chat?q=hello').set('Sec-Fetch-Site', site);
-    expect((await ask('cross-site')).status).toBe(403);
+    const ask = (site: string, host = `localhost:${port}`) => request(`http://127.0.0.1:${port}`).get('/sse/chat?q=hello').set('Sec-Fetch-Site', site).set('Host', host);
+    expect((await ask('cross-site')).status, 'another website').toBe(403);
+    expect((await ask('same-site')).status, 'another local port').toBe(403);
+    for (const host of [`other.example:${port}`, `localhost.other.example:${port}`]) expect((await ask('same-origin', host)).status, host).toBe(403);
     const own = await ask('same-origin');
     expect(own.status).toBe(200);
-    expect(own.text).toContain('question 1'); // the refused one never reached the paid API
+    expect(own.text).toContain('question 1'); // the refused ones never reached the paid API
     await expect(request(`http://127.0.0.2:${port}`).get('/sse/chat')).rejects.toThrow(); // Linux: another address of this computer
   } finally {
     child.kill();
