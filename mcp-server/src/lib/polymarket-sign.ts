@@ -241,7 +241,7 @@ export function buildOrder(opts: {
 
 // expiration and the order type are not in the signed Order, so the wallet signature does not fix them. The server
 // binds the values it showed beside the typed data to that exact order with a per-process key, and submit refuses
-// any change (security scan H097-csf_97e65fe5). A payload from an earlier server process must be rebuilt and re-signed.
+// any change. A payload from an earlier server process must be rebuilt and re-signed.
 const BINDING_KEY = crypto.randomBytes(32);
 export function orderBinding(order: PolymarketOrder, orderType: string): string {
   const fields = [order.salt, order.maker, order.signer, order.tokenId, order.makerAmount, order.takerAmount, order.side, order.signatureType, order.timestamp, order.metadata, order.builder, order.expiration, orderType];

@@ -30,11 +30,12 @@ PASSWORD_AUTH=
 
 ## Installation
 
-```bash
-git clone https://github.com/ChainGPT-org/AgenticOS.git && cd AgenticOS
-curl -fsSL https://bun.sh/install | bash
-bun install && bun start
-```
+The AgenticOS repository is archived and can't be cloned any more, so there is nothing to install from it. Don't fetch
+someone else's copy: it would run next to your X, ChainGPT and encryption keys. Build a new agent on the ChainGPT LLM
+API instead (`reference/llm-chatbot.md`).
+
+If you already run your own fork: commit its lockfile, install with `bun install --frozen-lockfile`, and start it the
+first time with test keys only.
 
 ## Tweet Schedule Format (data/schedule.json)
 
@@ -90,9 +91,5 @@ AgenticOS/
 
 ## Deployment
 
-One-click deploy on Render:
-
-1. Fork the repository
-2. Go to `render.com/deploy?repo=YOUR_FORK`
-3. Configure environment variables
-4. Deploy
+For a fork you already have, on Render: connect it as a Web Service with build command `bun install --frozen-lockfile`,
+then set the environment variables.

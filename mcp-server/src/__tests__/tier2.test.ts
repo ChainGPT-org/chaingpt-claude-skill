@@ -11,6 +11,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import './_setup.js';
 
 import { deployTools, handleDeployTool } from '../tools/deploy.js';
+import { compileSolidity, MAX_SOURCE_BYTES } from '../lib/solc.js';
 
 describe('Tier-2 tool definitions', () => {
   it('exposes 5 deploy tools', () => {
@@ -130,5 +131,38 @@ contract Broken {
     function bad() external { not_a_real_thing(); }
 }`;
     await expect(handleDeployTool('chaingpt_deploy_compile', { source: broken })).rejects.toThrow(/Solidity compilation failed/);
+  });
+
+  it('refuses oversized source and invalid optimizer runs before the compiler starts', async () => {
+    await expect(compileSolidity('/'.repeat(MAX_SOURCE_BYTES + 1))).rejects.toThrow(/larger than/);
+    for (const optimizerRuns of [-1, 1.5, 2 ** 32, NaN, '200' as unknown as number])
+      await expect(compileSolidity('contract A {}', { optimizerRuns }), String(optimizerRuns)).rejects.toThrow(/optimizerRuns must be/);
+  });
+
+  it('leaves the server free while compiling, and stops a compiler that takes too long', async () => {
+    const source = '// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\ncontract A { uint256 public a; }';
+    let ticks = 0;
+    const timer = setInterval(() => { ticks += 1; }, 5);
+    try { expect((await compileSolidity(source)).contractName).toBe('A'); } finally { clearInterval(timer); }
+    expect(ticks).toBeGreaterThan(3);
+    await expect(compileSolidity(source, { timeoutMs: 1 })).rejects.toThrow(/stopped after/);
+  });
+
+  it('stops a compiler that needs more memory than it may have', async () => {
+    const source = '// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\ncontract A { uint256 public a; }';
+    await expect(compileSolidity(source, { maxMemoryPages: 16 })).rejects.toThrow(/too much memory/); // 1 MiB
+    expect((await compileSolidity(source)).contractName).toBe('A');
+  });
+
+  it('runs one compiler at a time, and a failed one does not hold up the next', async () => {
+    const source = (name: string) => `// SPDX-License-Identifier: MIT\npragma solidity ^0.8.20;\ncontract ${name} { uint256 public a; }`;
+    let most = 0;
+    const timer = setInterval(() => { most = Math.max(most, process.getActiveResourcesInfo().filter((r) => r === 'ProcessWrap').length); }, 5);
+    try {
+      const [bad, b, c] = await Promise.allSettled([compileSolidity('contract {'), compileSolidity(source('B')), compileSolidity(source('C'))]);
+      expect(bad.status).toBe('rejected');
+      expect([b, c].map((r) => r.status === 'fulfilled' && r.value.contractName)).toEqual(['B', 'C']);
+    } finally { clearInterval(timer); }
+    expect(most).toBe(1);
   });
 });

@@ -89,6 +89,8 @@ describe('build_grant (offline, moduleInstalled passed explicitly)', () => {
     expect(t).toContain('never the agent key');
     const status = await handleAaSessionTool('chaingpt_aa_session_status', {});
     expect(status.content[0].text).toMatch(/Need chain|Session status|Cached grants/);
+    // It reads whether the permission is on, not what was spent: it must not promise a remaining allowance.
+    expect(aaSessionTools.find((x) => x.name === 'chaingpt_aa_session_status')!.description).toMatch(/does not read what was already spent or what remains/);
   });
 
   it('embeds installModule when moduleInstalled=false', async () => {
@@ -160,6 +162,17 @@ describe('4337 sign_and_send refusal paths (offline)', () => {
     });
     expect(r.content[0].text).toMatch(/not in erc4337.allowedBundlerHosts/);
     expect(fetchCalls).toBe(before);
+  });
+
+  it('a chain with one RPC host is refused before anything is read or signed', async () => {
+    writeFileSync(process.env.CHAINGPT_AGENT_POLICY_FILE!, JSON.stringify({ version: 1, killSwitch: false, erc4337: { enabled: true } }));
+    const send = (chain: string) => handleAgentWallet4337Tool('chaingpt_agent_wallet_4337_sign_and_send', {
+      chain, account: SCW, permissionId: PID, target: USDC, bundlerUrl: 'https://bundler.example', memo: 't', operationId: `one-host-${chain}`,
+    });
+    const before = fetchCalls;
+    expect((await send('blast')).content[0].text).toMatch(/Not signed: "blast" has only one RPC host/);
+    expect(fetchCalls).toBe(before);
+    for (const chain of ['base', 'linea', 'scroll']) expect((await send(chain)).content[0].text, chain).toMatch(/Could not read accountId/);
   });
 
   it('malformed permissionId refused before anything else', async () => {

@@ -237,6 +237,10 @@ function createSession() {
     sessions.set(sid, Date.now() + SESSION_TTL_MS);
     return sid;
 }
+/** What a sign-out form must carry. It follows from the session id, so it fits one session only, and it doesn't reveal the id. */
+function signOutToken(sid) {
+    return createHmac('sha256', sid).update('sign-out').digest('hex');
+}
 function checkHost(req, port) {
     // DNS-rebinding defense: a hostile page can rebind its domain to 127.0.0.1
     // and the victim browser will then reach this server with Host: attacker.tld.
@@ -817,6 +821,7 @@ async function renderDashboard(res, address, chains, flash) {
         chains,
         flashBlock,
         qrDataUri,
+        csrf: signOutToken(parseCookies(res.req.headers.cookie).cg_admin_sid ?? ''),
     });
     res.writeHead(flash?.kind === 'err' ? 400 : 200, { 'content-type': 'text/html; charset=utf-8' });
     res.end(html);
@@ -884,7 +889,7 @@ function renderTabbedDashboard(o) {
     </div>
   </div>
   <div class="actions">
-    <a class="btn secondary small" href="/logout">Logout</a>
+    <form method="post" action="/logout"><input type="hidden" name="csrf" value="${o.csrf}"/><button class="btn secondary small">Logout</button></form>
   </div>
 </header>
 
@@ -1124,7 +1129,8 @@ ${o.flashBlock}
   </div>
   <div class="card">
     <div class="card-head"><h2>Session</h2></div>
-    <p>Session expires after 1h of inactivity. <a href="/logout" style="color:#58a6ff">Logout now</a>.</p>
+    <p>Session expires after 1h of inactivity.</p>
+    <form method="post" action="/logout"><input type="hidden" name="csrf" value="${o.csrf}"/><button class="btn secondary small">Logout now</button></form>
   </div>
 </section>
 
@@ -1289,6 +1295,8 @@ async function handleAgentWalletToolUnlocked(name, args) {
                 return { content: [{ type: 'text', text: `Agent wallet not initialized. Call chaingpt_agent_wallet_init first.` }] };
             }
             const port = Number(args.port ?? 8787);
+            if (!Number.isInteger(port) || port < 1 || port > 65535)
+                throw new Error('port must be a whole number from 1 to 65535.');
             const chains = Array.isArray(args.chains) && args.chains.length > 0
                 ? args.chains
                 : ['ethereum', 'base', 'arbitrum'];
@@ -1351,11 +1359,21 @@ async function handleAgentWalletToolUnlocked(name, args) {
                         res.end();
                         return;
                     }
-                    // ── GET /logout ─────────────────────────────────────────────
-                    if (url === '/logout') {
+                    // ── POST /logout ────────────────────────────────────────────
+                    if (method === 'POST' && url === '/logout') {
+                        if (!checkOrigin(req, port)) {
+                            res.writeHead(403, { 'content-type': 'text/plain' });
+                            res.end('Origin check failed');
+                            return;
+                        }
                         const sid = parseCookies(req.headers.cookie).cg_admin_sid;
-                        if (sid)
-                            sessions.delete(sid);
+                        const { csrf = '' } = parseFormBody(await readBody(req));
+                        if (!sid || !timingSafeStrEqual(csrf, signOutToken(sid))) {
+                            res.writeHead(403, { 'content-type': 'text/plain' });
+                            res.end('Sign-out token missing or wrong. Reload the dashboard and try again.');
+                            return;
+                        }
+                        sessions.delete(sid);
                         res.writeHead(302, {
                             'set-cookie': `cg_admin_sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`,
                             'location': '/',

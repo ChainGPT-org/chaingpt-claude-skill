@@ -1,5 +1,4 @@
 import { privateKeyToAccount } from 'viem/accounts';
-import { decodeBase64Header } from '../lib/x402.js';
 import { describe, it, expect } from 'vitest';
 import './_setup.js';
 import { x402Tools, handleX402Tool } from '../tools/x402.js';
@@ -60,21 +59,14 @@ describe('x402 — tool surface + EIP-712 builder', () => {
     expect(r.content[0].text).toMatch(/0\.01/); // 10000 atomic USDC = 0.01
   });
 
-  it('build_payment returns unsigned typed data, and a header once signed', async () => {
-    const account = privateKeyToAccount(('0x' + '11'.repeat(32)) as `0x${string}`);
-    const argsBase = { from: account.address, network: 'base', symbol: 'USDC', payTo: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', amount: '0.01' };
-    const unsigned = await handleX402Tool('chaingpt_x402_build_payment', argsBase);
-    expect(unsigned.content[0].text).toMatch(/UNSIGNED EIP-712/);
-    expect(unsigned.content[0].text).toMatch(/EIP-712 digest/);
-    const authorization = JSON.parse(unsigned.content[0].text.split('--- Authorization (pass unchanged with the signature) ---\n')[1].split('\n')[0]);
-    const built = buildTransferWithAuthorizationTypedData({ token: X402_TOKENS['base:USDC'], chainId: 8453, from: account.address, to: argsBase.payTo, value: authorization.value, nonce: authorization.nonce, validAfter: Number(authorization.validAfter), validBefore: Number(authorization.validBefore) });
-    const signature = await account.signTypedData(built.typedData);
-    const signed = await handleX402Tool('chaingpt_x402_build_payment', { ...argsBase, authorization, signature });
-    const header = signed.content[0].text.match(/X-PAYMENT: ([A-Za-z0-9+/=]+)/)?.[1];
-    expect((decodeBase64Header<any>(header!)).payload.authorization).toEqual(authorization);
-    const tampered = await handleX402Tool('chaingpt_x402_build_payment', { ...argsBase, authorization: { ...authorization, nonce: '0x' + '22'.repeat(32) }, signature });
-    expect(tampered.content[0].text).toMatch(/Signature does not match/);
-    expect(signed.content[0].text).toMatch(/X-PAYMENT: [A-Za-z0-9+/=]+/);
+  it('build_payment returns unsigned typed data only, never a header', async () => {
+    const from = privateKeyToAccount(('0x' + '11'.repeat(32)) as `0x${string}`).address;
+    const args = { from, network: 'base', symbol: 'USDC', payTo: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', amount: '0.01' };
+    const unsigned = (await handleX402Tool('chaingpt_x402_build_payment', args)).content[0].text;
+    expect(unsigned).toMatch(/UNSIGNED EIP-712/);
+    expect(unsigned).toMatch(/EIP-712 digest/);
+    const signed = (await handleX402Tool('chaingpt_x402_build_payment', { ...args, signature: '0x01' })).content[0].text;
+    expect(signed).toMatch(/only sent by chaingpt_x402_fetch/);
   });
 
   it('create_requirements emits a 402 body', async () => {

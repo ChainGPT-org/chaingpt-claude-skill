@@ -9,7 +9,7 @@
 import { readBounded } from './public-url.js';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
-// C10 row 721: answers are read through readBounded, never res.json()/res.text(), so an oversized, chunked or
+// Answers are read through readBounded, never res.json()/res.text(), so an oversized, chunked or
 // decompressed body is refused once it passes the limit instead of being buffered whole. Callers can raise maxBytes.
 const DEFAULT_MAX_BYTES = 8 * 1024 * 1024;
 const ERROR_BODY_BYTES = 16 * 1024; // only the first 200 characters of an error body are shown
@@ -68,6 +68,7 @@ export async function httpJson<T = unknown>(url: string, opts: HttpOpts = {}): P
     const hasBody = opts.body !== undefined;
     const res = await fetch(url, {
       method: opts.method ?? 'GET',
+      redirect: 'manual', // a 3xx is reported like any other failure: only the address asked for is contacted
       headers: {
         accept: 'application/json',
         'user-agent': USER_AGENT,
@@ -86,7 +87,7 @@ export async function httpJson<T = unknown>(url: string, opts: HttpOpts = {}): P
         throw new Error('Authenticated HTTP failure');
       }
       const text = await safeText(res, controller.signal);
-      throw new Error(`HTTP ${res.status} ${res.statusText} for ${diagnostics.url}${text ? ` — ${text.slice(0, 200)}` : ''}`);
+      throw new Error(`HTTP ${res.status} ${res.statusText} for ${diagnostics.url}${text ? ` — ${text.slice(0, 200).replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, ' ')}` : ''}`);
     }
 
     return JSON.parse(await readBounded(res, opts.maxBytes ?? DEFAULT_MAX_BYTES, controller.signal)) as T;

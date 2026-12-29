@@ -380,7 +380,8 @@ app.use((_req: Request, res: Response) => {
 // Vitest sets process.env.VITEST automatically; covers both `npm test`
 // and ad-hoc imports.
 if (!process.env.VITEST && process.env.NODE_ENV !== 'test') {
-  app.listen(PORT, () => {
+  // This computer only: any Bearer value is accepted.
+  app.listen(PORT, "127.0.0.1", () => {
   console.log(`
 ╔══════════════════════════════════════════════════════════╗
 ║          ChainGPT Mock API Server v1.0.0                ║

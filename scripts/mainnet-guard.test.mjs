@@ -24,9 +24,11 @@ test('signed submissions and facilitator settlement force confirmation by defaul
 });
 test('every hand-off of a signed x402 payment forces confirmation', () => {
   assert.equal(decision('chaingpt_x402_facilitator', { action: 'verify', paymentPayload: { payload: { signature: '0x01' } }, paymentRequirements: {} }), 'ask');
-  assert.equal(decision('chaingpt_x402_fetch', { url: 'https://api.example/r', xPaymentHeader: 'eyJ4NDAyIjoxfQ==' }), 'ask');
+  assert.equal(decision('chaingpt_x402_fetch', { url: 'https://api.example/r', paymentId: '0x01', signature: '0x02' }), 'ask');
+  assert.equal(decision('chaingpt_x402_fetch', { url: 'https://api.example/r', signature: '0x02' }), 'ask');
+  assert.equal(decision('chaingpt_x402_fetch', { url: 'https://api.example/r', xPaymentHeader: 'eyJ4NDAyIjoxfQ==' }), 'ask', 'an older server still takes this one');
   assert.equal(decision('chaingpt_x402_fetch', { url: 'https://api.example/r' }), undefined);
-  assert.equal(decision('chaingpt_x402_fetch', { url: 'https://api.example/r', xPaymentHeader: '  ' }), undefined);
+  assert.equal(decision('chaingpt_x402_fetch', { url: 'https://api.example/r', signature: '  ' }), undefined);
 });
 test('reads pass and malformed hook input fails closed', () => {
   assert.equal(decision('chaingpt_wallet_balances'), undefined);

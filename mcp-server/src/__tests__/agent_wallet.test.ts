@@ -8,6 +8,7 @@ import { findTemplate } from '../lib/agent-policy-templates.js';
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -707,7 +708,14 @@ describe('Admin dashboard HTTP endpoints', () => {
 
     // 9. Logout invalidates the session — after, GET /dashboard returns the login page (200)
     //    and POST /api/policy returns 401 (no session)
-    await fetch(`${base}/logout`, { headers: { cookie: `cg_admin_sid=${sid}` }, redirect: 'manual' });
+    //    Another site can do neither: a link to /logout, or a form sent from there, leaves the session alone.
+    const signedIn = { cookie: `cg_admin_sid=${sid}` };
+    await fetch(`${base}/logout`, { headers: signedIn, redirect: 'manual' });
+    const foreign = await fetch(`${base}/logout`, { method: 'POST', headers: { ...signedIn, origin: 'http://other.example' }, redirect: 'manual' });
+    expect(foreign.status).toBe(403);
+    expect((await fetch(`${base}/api/templates`, { headers: signedIn })).status).toBe(200);
+    const out = await fetch(`${base}/logout`, { method: 'POST', headers: { ...signedIn, origin: base, 'content-type': 'application/x-www-form-urlencoded' }, body: `csrf=${await signOutTokenOf(base, sid)}`, redirect: 'manual' });
+    expect(out.status).toBe(302);
     const afterLogoutDash = await fetch(`${base}/dashboard`, { headers: { cookie: `cg_admin_sid=${sid}` } });
     expect(afterLogoutDash.status).toBe(200);
     expect(await afterLogoutDash.text()).toContain('Admin login');
@@ -720,6 +728,15 @@ describe('Admin dashboard HTTP endpoints', () => {
 
     _stopUiForTests();
   }, 20_000);
+
+  it('serve_ui refuses a port nobody could open, and still starts afterwards', async () => {
+    await handleAgentWalletTool('chaingpt_agent_wallet_init', {});
+    for (const port of [0, -1, 1.5, 65536, 'abc'])
+      expect((await handleAgentWalletTool('chaingpt_agent_wallet_serve_ui', { port })).content[0].text, String(port)).toContain('port must be');
+    const r = await handleAgentWalletTool('chaingpt_agent_wallet_serve_ui', { port: PORT + 9, chains: ['ethereum'] });
+    expect(r.content[0].text).toContain(`http://127.0.0.1:${PORT + 9}/`);
+    _stopUiForTests();
+  });
 
   it('a second serve_ui call leaves the running dashboard, its admin token and sessions alone', async () => {
     const { readFileSync } = await import('node:fs');
@@ -835,10 +852,92 @@ describe('Admin dashboard HTTP endpoints', () => {
     expect(dash).toContain("m.name = 'mode'; m.value = 'form'");
     expect(dash).toContain("d.name = 'baseDigest'");
   }, 20_000);
+
+  describe('sign-out', () => {
+    let port = PORT + 10, base = '', cookie = '', csrf = '';
+    // node:http sends exactly these headers; fetch may add or drop an Origin or Referer of its own.
+    // The right token goes along unless a test says otherwise, so each test meets only the protection it names.
+    const send = (method: string, path: string, headers: Record<string, string> = {}, body = `csrf=${csrf}`) => new Promise<number>((done, failed) => {
+      const h = { ...headers, cookie: `cg_admin_sid=${cookie}`, 'content-type': 'application/x-www-form-urlencoded', 'content-length': String(body.length) };
+      request(base + path, { method, headers: h }, (r) => { r.resume(); done(r.statusCode!); }).on('error', failed).end(body);
+    });
+    const signedIn = async () => (await send('GET', '/api/templates')) === 200;
+    beforeEach(async () => {
+      port += 1; base = `http://127.0.0.1:${port}`;
+      await handleAgentWalletTool('chaingpt_agent_wallet_init', {});
+      await handleAgentWalletTool('chaingpt_agent_wallet_serve_ui', { port, chains: ['ethereum'] });
+      cookie = await adminLogin(base);
+      csrf = await signOutTokenOf(base, cookie);
+      expect(await signedIn()).toBe(true);
+    }, 20_000);
+
+    it("works from the dashboard's own page, also when only a Referer is sent", async () => {
+      expect(await send('POST', '/logout', { origin: base })).toBe(302);
+      expect(await signedIn()).toBe(false);
+      cookie = await adminLogin(base);
+      csrf = await signOutTokenOf(base, cookie);
+      expect(await send('POST', '/logout', { referer: `${base}/dashboard` })).toBe(302);
+      expect(await signedIn()).toBe(false);
+    });
+
+    it('is refused without an Origin, unless the Referer is a page of this dashboard', async () => {
+      for (const referer of ['', 'http://other.example/', `http://other.example/?${base}/`, `${base}.other.example/`, `${base}0/`, base.replace('http:', 'https:') + '/'])
+        expect(await send('POST', '/logout', referer ? { referer } : {}), referer || 'neither header').toBe(403);
+      expect(await signedIn()).toBe(true);
+    });
+
+    it('is refused for the origin "null", whatever the Referer says', async () => {
+      expect(await send('POST', '/logout', { origin: 'null' })).toBe(403);
+      expect(await send('POST', '/logout', { origin: 'null', referer: `${base}/dashboard` })).toBe(403);
+      expect(await signedIn()).toBe(true);
+    });
+
+    it('is refused for every origin that is not exactly this one', async () => {
+      for (const origin of ['http://other.example', `${base}.other.example`, `${base}0`, 'http://127.0.0.1', base.replace('http:', 'https:')])
+        expect(await send('POST', '/logout', { origin, referer: `${base}/dashboard` }), origin).toBe(403);
+      expect(await signedIn()).toBe(true);
+    });
+
+    it('is refused without the token, with a wrong one, and with the one from another session', async () => {
+      const first = { cookie, csrf };
+      cookie = await adminLogin(base);
+      const other = await signOutTokenOf(base, cookie);
+      expect(other).not.toBe(first.csrf);
+      cookie = first.cookie;
+      for (const [label, body] of [['no body', ''], ['empty', 'csrf='], ['wrong', `csrf=${'0'.repeat(64)}`], ['cut short', `csrf=${csrf.slice(0, -1)}`], ['another session', `csrf=${other}`]])
+        expect(await send('POST', '/logout', { origin: base }, body), label).toBe(403);
+      expect(await signedIn()).toBe(true);
+      expect(await send('POST', '/logout', { origin: base })).toBe(302); // its own still works
+    }, 20_000);
+
+    it("happens by POST only, even with the dashboard's own origin", async () => {
+      for (const method of ['GET', 'HEAD', 'PUT', 'DELETE']) {
+        await send(method, '/logout', { origin: base });
+        expect(await signedIn(), method).toBe(true);
+      }
+    });
+
+    it('the session cookie is not sent along from other sites', async () => {
+      expect(await signIn(base)).toMatch(/^cg_admin_sid=[a-f0-9]+; HttpOnly; SameSite=Strict;/);
+    });
+  });
 });
+
+/** The token in the dashboard's two sign-out forms. */
+async function signOutTokenOf(base: string, sid: string): Promise<string> {
+  const page = await (await fetch(`${base}/dashboard`, { headers: { cookie: `cg_admin_sid=${sid}` } })).text();
+  const found = [...page.matchAll(/action="\/logout"><input type="hidden" name="csrf" value="([a-f0-9]{64})"/g)].map((m) => m[1]);
+  expect(found).toHaveLength(2);
+  expect(found[0]).toBe(found[1]);
+  expect(page).not.toContain(sid);
+  return found[0];
+}
 
 /** Log in to the admin dashboard with the token from its 0600 file (the human-side path). */
 async function adminLogin(base: string): Promise<string> {
+  return (await signIn(base)).match(/cg_admin_sid=([a-f0-9]+)/)![1];
+}
+async function signIn(base: string): Promise<string> {
   const { readFileSync } = await import('node:fs');
   const token = readFileSync(process.env.CHAINGPT_ADMIN_TOKEN_FILE || join(TMP, '.admin-token'), 'utf8').trim();
   const r = await fetch(`${base}/login`, {
@@ -848,5 +947,5 @@ async function adminLogin(base: string): Promise<string> {
     redirect: 'manual',
   });
   expect(r.status).toBe(302);
-  return r.headers.get('set-cookie')!.match(/cg_admin_sid=([a-f0-9]+)/)![1];
+  return r.headers.get('set-cookie')!;
 }

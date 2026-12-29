@@ -1,4 +1,5 @@
 import { httpJson } from '../lib/http.js';
+import { readBounded } from '../lib/public-url.js';
 import { recoverTypedDataAddress } from 'viem';
 import { buildOrder, clobHeaders, depositWalletTypedData, orderTypedData, orderBinding, readCLOBCreds, wrapDepositWalletSignature, POLYMARKET_NEG_RISK_EXCHANGE, } from '../lib/polymarket-sign.js';
 /**
@@ -435,34 +436,37 @@ export async function handlePolymarketTool(name, args) {
             });
             const headers = clobHeaders(creds, 'POST', '/order', body, polyAddress);
             // 15s timeout — without it, a hung CLOB endpoint pins the tool indefinitely.
+            // It covers the body too, of which at most 64 KiB is read and the start is shown.
             const ac = new AbortController();
             const t = setTimeout(() => ac.abort(), 15_000);
             let res;
+            let text;
             try {
                 res = await fetch('https://clob.polymarket.com/order', {
                     method: 'POST',
+                    redirect: 'manual',
                     headers,
                     body,
                     signal: ac.signal,
                 });
+                text = await readBounded(res, 64 * 1024, ac.signal);
             }
             catch (e) {
-                clearTimeout(t);
                 return {
                     content: [{
                             type: 'text',
-                            text: `Polymarket CLOB request failed: ${e?.name === 'AbortError' ? 'timed out after 15s' : (e?.message ?? e)}`,
+                            text: `Polymarket CLOB request failed${res ? ` (HTTP ${res.status})` : ''}: ${e?.name === 'AbortError' ? 'timed out after 15s' : (e?.message ?? e)}. ` +
+                                'The order may still have been placed; check your open orders and trades before submitting it again.',
                         }],
                 };
             }
             finally {
                 clearTimeout(t);
             }
-            const text = await res.text();
             return {
                 content: [{
                         type: 'text',
-                        text: `Polymarket CLOB /order response (HTTP ${res.status}):\n${text}`,
+                        text: `Polymarket CLOB /order response (HTTP ${res.status}):\n${text.slice(0, 4000)}`,
                     }],
             };
         }

@@ -2,6 +2,7 @@ import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { encodeFunctionData, parseUnits, type Address, type Hex } from 'viem';
 import { CHAINS, resolveChain } from '../lib/chains.js';
 import { httpJson } from '../lib/http.js';
+import { MIN_AMOUNT_OUT, minAmountOut, requireAtLeast } from '../lib/min-amount-out.js';
 
 /**
  * Tier-6.1 cross-chain bridging. Custody-free.
@@ -97,6 +98,7 @@ export const bridgeTools: Tool[] = [
         amount: { type: 'string' },
         decimals: { type: 'number' },
         depositor: { type: 'string', description: 'Signer address on the origin chain.' },
+        minAmountOut: MIN_AMOUNT_OUT,
         recipient: { type: 'string', description: 'Recipient on the destination chain. Default: depositor.' },
         fillDeadlineMinutes: {
           type: 'number',
@@ -105,7 +107,7 @@ export const bridgeTools: Tool[] = [
         },
         acknowledgeMainnet: { type: 'boolean' },
       },
-      required: ['inputToken', 'outputToken', 'originChain', 'destinationChain', 'amount', 'decimals', 'depositor'],
+      required: ['inputToken', 'outputToken', 'originChain', 'destinationChain', 'amount', 'decimals', 'depositor', 'minAmountOut'],
     },
   },
   {
@@ -179,6 +181,7 @@ export async function handleBridgeTool(
         };
       }
 
+      const floor = name === 'chaingpt_bridge_build_deposit_tx' ? minAmountOut(args) : 0n;
       // Fetch quote — needed for both quote tool and build-tx tool (gives us spokePoolAddress + fees + outputAmount)
       const url =
         `${ACROSS_BASE}/suggested-fees?` +
@@ -246,7 +249,8 @@ export async function handleBridgeTool(
         return { content: [{ type: 'text', text: lines.join('\n') }] };
       }
 
-      // Build the unsigned depositV3 tx
+      // Build the unsigned depositV3 tx. outputAmount goes into it as the amount the relayer must pay out.
+      requireAtLeast(outputAmount, floor, 'Across');
       const depositor = String(args.depositor) as Address;
       const recipient = ((args.recipient as string | undefined) || depositor) as Address;
       const fillDeadlineMin = Number(args.fillDeadlineMinutes ?? 240);
