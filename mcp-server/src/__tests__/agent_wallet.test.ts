@@ -6,7 +6,7 @@ import { findTemplate } from '../lib/agent-policy-templates.js';
  * the user's real ~/.chaingpt-mcp/agent-wallet/ during tests.
  */
 
-import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -30,6 +30,13 @@ function resetState() {
   try { rmS(process.env.CHAINGPT_KEYSTORE_FILE!, { force: true }); } catch {}
   try { rmS(process.env.CHAINGPT_AGENT_POLICY_FILE!, { force: true }); } catch {}
 }
+
+// The dashboard reads balances from public nodes. Here every node answers 0; requests to the dashboard itself go through.
+const realFetch = globalThis.fetch;
+beforeAll(() => {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) =>
+    String(url).startsWith('http://127.0.0.1:') ? realFetch(url, init) : new Response('{"jsonrpc":"2.0","id":1,"result":"0x0"}'));
+});
 
 afterAll(() => {
   _stopUiForTests();
