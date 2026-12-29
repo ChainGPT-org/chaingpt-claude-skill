@@ -44,9 +44,10 @@ source and destination token, amount, `dstReceiver` (the wallet or 0), `srcRecei
 hands control to, `flags` equal to 0 (the only value in recorded live swaps), and a minimum output at or above the quote
 less the requested slippage. The decoded minimum output, receivers and executor are printed for the signer.
 
-**Limit: the quote is trusted.** The minimum output is compared with 1inch's own quote in the same answer, so a
-malicious or spoofed 1inch API can lower both together and every check still passes. Compare the printed minimum with
-an independent price before signing. An independent price floor is a tracked follow-up.
+**The caller states the least it accepts.** A provider's answer holds both its quote and the transaction, so every
+builder (1inch, CoW, OpenOcean, Jupiter, Across) requires `minAmountOut`, in the output token's smallest unit, and
+refuses a payload that guarantees less. Work it out from a price that doesn't come from that provider: a value taken
+from its own quote protects nothing.
 
 Swap builders (1inch, CoW) refuse a `slippageBps` above the admin's `maxSwapSlippageBps` (default 300 = 3%), so an
 agent can't ask for 50%. Fee-on-transfer output tokens are checked at the router, not on receipt.

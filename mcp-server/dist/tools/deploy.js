@@ -4,6 +4,7 @@ import { mainnet, base, arbitrum, optimism, polygon, bsc, avalanche, blast, line
 import { CHAINS } from '../lib/chains.js';
 import { compileSolidity } from '../lib/solc.js';
 import { httpJson } from '../lib/http.js';
+import { parsePublicJson, readBounded } from '../lib/public-url.js';
 /**
  * Tier-2 deploy tooling. MAINNET-FIRST by design — testnet is a `network`
  * parameter, not the default. See feedback memory `feedback-mainnet-default`
@@ -396,9 +397,11 @@ export async function handleDeployTool(name, args) {
             });
             // 20s timeout + HTTP status guard so a hung or 5xx Etherscan endpoint
             // surfaces a clear error rather than letting the tool hang indefinitely.
+            // The timeout covers the body too, which is read only up to 64 KiB.
             const ac = new AbortController();
             const t = setTimeout(() => ac.abort(), 20_000);
             let res;
+            let text = '';
             try {
                 res = await fetch(ETHERSCAN_V2_BASE, {
                     method: 'POST',
@@ -407,9 +410,12 @@ export async function handleDeployTool(name, args) {
                     body: body.toString(),
                     signal: ac.signal,
                 });
+                if (res.ok)
+                    text = await readBounded(res, 64 * 1024, ac.signal);
+                else
+                    await res.body?.cancel().catch(() => undefined);
             }
             catch (e) {
-                clearTimeout(t);
                 return {
                     content: [{
                             type: 'text',
@@ -428,7 +434,7 @@ export async function handleDeployTool(name, args) {
                         }],
                 };
             }
-            const data = await res.json();
+            const data = parsePublicJson(text, new URL(ETHERSCAN_V2_BASE).host);
             if (data.status !== '1') {
                 return {
                     content: [{

@@ -20,7 +20,7 @@ export function evmAssetSpends(chain, to, data, value, policy) {
         throw new Error('Unlimited approvals are refused in restricted mode.');
     return [{ asset: `${chain}:${to.toLowerCase()}`, recipient: recipient.toLowerCase(), amount: amount.toString() }];
 }
-// Security scan H097-csf_e1ec95ce, C10 row 727: an RPC's eth_getCode answer is not authority (a lying or lagging node, or a
+// An RPC's eth_getCode answer is not authority (a lying or lagging node, or a
 // contract deployed at the address before inclusion). A restricted native transfer goes only to a recipient the admin
 // classified as a native recipient (allowedNativeRecipients). allowedToAddresses is not enough: it also lists contracts
 // (routers, pools), and a false "no code" answer for one of them would turn a value call into its fallback. Code

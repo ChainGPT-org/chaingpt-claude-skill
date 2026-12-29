@@ -144,6 +144,7 @@ describe('Bridge handlers', () => {
       amount: '100',
       decimals: 6,
       depositor: '0x1111111111111111111111111111111111111111',
+      minAmountOut: '1',
       acknowledgeMainnet: true,
     });
     const t = r.content[0].text;
@@ -151,6 +152,18 @@ describe('Bridge handlers', () => {
     expect(t).toContain('Unsigned transaction');
     expect(t).toContain('0x09aea4b2242abC8bb4BB78D537A67a245A7bEC64');
     expect(t).toContain('"chainId": 8453'); // Base
+  });
+
+  it("refuses a deposit that pays out less than the caller's minimum", async () => {
+    const build = (outputAmount: string, minAmountOut: string) => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ relayFeeTotal: '1', outputAmount, timestamp: '1',
+        spokePoolAddress: '0x09aea4b2242abC8bb4BB78D537A67a245A7bEC64' }), { status: 200, headers: { 'content-type': 'application/json' } })); // gitleaks:allow (public contract address)
+      return handleBridgeTool('chaingpt_bridge_build_deposit_tx', { inputToken: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', outputToken: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', // gitleaks:allow (public token contract addresses)
+        originChain: 'base', destinationChain: 'ethereum', amount: '100', decimals: 6, depositor: '0x1111111111111111111111111111111111111111', minAmountOut, acknowledgeMainnet: true });
+    };
+    await expect(build('10', '99000000')).rejects.toThrow(/less than your minAmountOut/);
+    await expect(build('99000000', '99000001')).rejects.toThrow(/less than your minAmountOut/);
+    expect((await build('99000000', '99000000')).content[0].text).toContain('Unsigned transaction');
   });
 
   it('native-coin bridging includes the value in the tx', async () => {
@@ -178,6 +191,7 @@ describe('Bridge handlers', () => {
       amount: '0.01',
       decimals: 18,
       depositor: '0x1111111111111111111111111111111111111111',
+      minAmountOut: '1',
       acknowledgeMainnet: true,
     });
     const t = r.content[0].text;

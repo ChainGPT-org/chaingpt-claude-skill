@@ -1,6 +1,7 @@
 import { encodeFunctionData, parseUnits } from 'viem';
 import { resolveChain } from '../lib/chains.js';
 import { httpJson } from '../lib/http.js';
+import { MIN_AMOUNT_OUT, minAmountOut, requireAtLeast } from '../lib/min-amount-out.js';
 /**
  * Tier-6.1 cross-chain bridging. Custody-free.
  *
@@ -88,6 +89,7 @@ export const bridgeTools = [
                 amount: { type: 'string' },
                 decimals: { type: 'number' },
                 depositor: { type: 'string', description: 'Signer address on the origin chain.' },
+                minAmountOut: MIN_AMOUNT_OUT,
                 recipient: { type: 'string', description: 'Recipient on the destination chain. Default: depositor.' },
                 fillDeadlineMinutes: {
                     type: 'number',
@@ -96,7 +98,7 @@ export const bridgeTools = [
                 },
                 acknowledgeMainnet: { type: 'boolean' },
             },
-            required: ['inputToken', 'outputToken', 'originChain', 'destinationChain', 'amount', 'decimals', 'depositor'],
+            required: ['inputToken', 'outputToken', 'originChain', 'destinationChain', 'amount', 'decimals', 'depositor', 'minAmountOut'],
         },
     },
     {
@@ -160,6 +162,7 @@ export async function handleBridgeTool(name, args) {
                         }],
                 };
             }
+            const floor = name === 'chaingpt_bridge_build_deposit_tx' ? minAmountOut(args) : 0n;
             // Fetch quote — needed for both quote tool and build-tx tool (gives us spokePoolAddress + fees + outputAmount)
             const url = `${ACROSS_BASE}/suggested-fees?` +
                 new URLSearchParams({
@@ -221,7 +224,8 @@ export async function handleBridgeTool(name, args) {
                 lines.push('  2. chaingpt_bridge_build_deposit_tx (same params + acknowledgeMainnet: true)');
                 return { content: [{ type: 'text', text: lines.join('\n') }] };
             }
-            // Build the unsigned depositV3 tx
+            // Build the unsigned depositV3 tx. outputAmount goes into it as the amount the relayer must pay out.
+            requireAtLeast(outputAmount, floor, 'Across');
             const depositor = String(args.depositor);
             const recipient = (args.recipient || depositor);
             const fillDeadlineMin = Number(args.fillDeadlineMinutes ?? 240);

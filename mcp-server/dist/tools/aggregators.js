@@ -1,7 +1,9 @@
 import { decodeFunctionData, parseAbi } from 'viem';
 import { resolveChain } from '../lib/chains.js';
 import { httpJson } from '../lib/http.js';
+import { readBounded } from '../lib/public-url.js';
 import { maxSwapSlippageBps } from '../lib/agent-policy.js';
+import { MIN_AMOUNT_OUT, minAmountOut, requireAtLeast } from '../lib/min-amount-out.js';
 /**
  * Tier-6.2 alternative DEX aggregators: 1inch v6 + CoW Protocol.
  *
@@ -38,7 +40,7 @@ function oneinchKey() {
 function oneinchHeaders(key) {
     return { Authorization: `Bearer ${key}`, accept: 'application/json' };
 }
-// C10 row 726: the only 1inch call accepted is the v6 router's generic swap(), decoded and bound to the request: source
+// The only 1inch call accepted is the v6 router's generic swap(), decoded and bound to the request: source
 // and destination token, amount, recipient (the wallet, or 0 = msg.sender) and a minimum output at or above the quote
 // less the requested slippage; no partial fill. Other selectors (unoswap*, clipperSwap*, ...) name their output token
 // or recipient only through pool data this tool can't check, so they are refused as unprovable (compatibility=true asks
@@ -46,9 +48,7 @@ function oneinchHeaders(key) {
 // The source tokens go to srcReceiver, which must be the executor the same call hands control to (as in every recorded
 // live v6 swap, test fixtures): a different srcReceiver would send the user's tokens elsewhere. flags must be 0, the only
 // value 1inch sets in the recorded swaps (bit 0 is partial fill, bit 1 extra ETH; any other bit is unknown here).
-// LIMIT (quote trust): the minimum output is checked against the quote in the same 1inch answer, so a malicious or
-// spoofed 1inch API can lower both together. The decoded fields are shown to the signer; an independent price floor is a
-// tracked follow-up.
+// The quote is in the same 1inch answer, so the minimum output must also reach the caller's own minAmountOut.
 const ONEINCH_SWAP_ABI = parseAbi([
     'function swap(address executor, (address srcToken, address dstToken, address srcReceiver, address dstReceiver, uint256 amount, uint256 minReturnAmount, uint256 flags) desc, bytes data) payable returns (uint256 returnAmount, uint256 spentAmount)',
 ]);
@@ -112,9 +112,10 @@ export const aggregatorTools = [
                 decimalsIn: { type: 'number' },
                 from: { type: 'string', description: 'Signer / from address (0x…).' },
                 slippageBps: { type: 'integer', minimum: 0, maximum: 5000, description: 'Max slippage in basis points. Default 100 (1%).', default: 100 },
+                minAmountOut: MIN_AMOUNT_OUT,
                 acknowledgeMainnet: { type: 'boolean' },
             },
-            required: ['network', 'inToken', 'outToken', 'amountIn', 'decimalsIn', 'from'],
+            required: ['network', 'inToken', 'outToken', 'amountIn', 'decimalsIn', 'from', 'minAmountOut'],
         },
     },
     // ─── CoW Protocol ─────────────────────────────────────────────────
@@ -136,9 +137,10 @@ export const aggregatorTools = [
                 from: { type: 'string', description: 'Order owner (0x…).' },
                 slippageBps: { type: 'integer', minimum: 0, maximum: 5000, description: 'Max slippage in bps. Default 100 (1%).', default: 100 },
                 validForMinutes: { type: 'integer', minimum: 1, maximum: 1440, description: 'How long the order is valid (1-1440 whole minutes). Default 30.', default: 30 },
+                minAmountOut: MIN_AMOUNT_OUT,
                 acknowledgeMainnet: { type: 'boolean' },
             },
-            required: ['network', 'sellToken', 'buyToken', 'sellAmount', 'sellDecimals', 'from'],
+            required: ['network', 'sellToken', 'buyToken', 'sellAmount', 'sellDecimals', 'from', 'minAmountOut'],
         },
     },
     {
@@ -233,6 +235,7 @@ export async function handleAggregatorTool(name, args) {
                 if (slippageBps > cap) {
                     return { content: [{ type: 'text', text: `slippageBps ${slippageBps} is above the admin cap of ${cap} (policy maxSwapSlippageBps); refusing to build it.` }] };
                 }
+                minAmountOut(args); // before any request
                 params.set('from', String(args.from));
                 params.set('slippage', String(slippageBps / 100));
                 params.set('compatibility', 'true');
@@ -276,13 +279,15 @@ export async function handleAggregatorTool(name, args) {
                 }
                 catch { /* not a number: refused below */ }
                 const f = checkOneInchSwap(res.tx.data, { from: String(args.from).toLowerCase(), inToken, outToken, amount: BigInt(amount), quotedOut, slippageBps });
+                requireAtLeast(f.minReturnAmount, minAmountOut(args), '1inch');
                 lines.push('');
                 lines.push('--- Checked in the calldata (verify before signing) ---');
                 lines.push(`Minimum out:     ${formatAmount(f.minReturnAmount.toString(), Number(res?.dstToken?.decimals ?? res?.toToken?.decimals ?? 18))} ${outSym} (${f.minReturnAmount} base units)`);
                 lines.push(`dstReceiver:     ${f.dstReceiver}${f.dstReceiver === ZERO_ADDR ? ' (0 = the signing wallet)' : ''}`);
                 lines.push(`srcReceiver:     ${f.srcReceiver}`);
                 lines.push(`executor:        ${f.executor}`);
-                lines.push('The minimum is checked against 1inch\'s own quote: a malicious or spoofed 1inch answer could lower both. Compare it with an independent price before signing.');
+                lines.push(`Your minimum:    ${minAmountOut(args)} base units (minAmountOut)`);
+                lines.push('Your minimum is the only check that does not come from 1inch. Take it from an independent price, not from this quote.');
                 lines.push('');
                 lines.push('--- Unsigned transaction ---');
                 lines.push(JSON.stringify({
@@ -335,6 +340,7 @@ export async function handleAggregatorTool(name, args) {
             if (slippageBps > slippageCap) {
                 return { content: [{ type: 'text', text: `slippageBps ${slippageBps} is above the admin cap of ${slippageCap} (policy maxSwapSlippageBps); refusing to build it.` }] };
             }
+            const floor = minAmountOut(args);
             const validForMin = Number(args.validForMinutes ?? 30);
             const validTo = Math.floor(Date.now() / 1000) + validForMin * 60;
             const from = String(args.from).toLowerCase();
@@ -368,7 +374,9 @@ export async function handleAggregatorTool(name, args) {
                 throw new Error('CoW quote does not match the requested tokens or sell amount; refusing to build the order.');
             }
             // Apply slippage to buyAmount: buyAmountMin = buyAmount * (10000 - slippage) / 10000
-            const buyAmountMin = (BigInt(q.buyAmount) * BigInt(10_000 - slippageBps)) / 10000n;
+            requireAtLeast(BigInt(q.buyAmount), floor, 'CoW');
+            const afterSlippage = (BigInt(q.buyAmount) * BigInt(10_000 - slippageBps)) / 10000n;
+            const buyAmountMin = afterSlippage > floor ? afterSlippage : floor; // the order is ours to write: never below the caller's minimum
             const order = {
                 sellToken: q.sellToken,
                 buyToken: q.buyToken,
@@ -447,13 +455,24 @@ export async function handleAggregatorTool(name, args) {
             const signature = String(args.signature);
             const signingScheme = String(args.signingScheme ?? 'eip712');
             const body = { ...order, signature, signingScheme };
-            const res = await fetch(`${COW_API_BASE}/${cowNet}/api/v1/orders`, {
-                method: 'POST',
-                redirect: 'manual',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify(body),
-            });
-            const text = await res.text();
+            // 15s for the whole answer, of which at most 64 KiB is read.
+            const signal = AbortSignal.timeout(15_000);
+            let res;
+            let text;
+            try {
+                res = await fetch(`${COW_API_BASE}/${cowNet}/api/v1/orders`, {
+                    method: 'POST',
+                    redirect: 'manual',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify(body),
+                    signal,
+                });
+                text = await readBounded(res, 64 * 1024, signal);
+            }
+            catch (e) {
+                const why = signal.aborted ? 'timed out after 15s' : (e?.message ?? e);
+                return { content: [{ type: 'text', text: `CoW Protocol /orders: no usable answer${res ? ` (HTTP ${res.status})` : ''}: ${why}. The order may still have been accepted; check your orders at https://explorer.cow.fi before submitting it again.` }] };
+            }
             // CoW returns the order UID as a quoted string on success
             let uid = null;
             try {

@@ -3,6 +3,7 @@ import { decodeFunctionData, encodeFunctionData, parseUnits, formatUnits, type H
 import { PublicKey, VersionedTransaction } from '@solana/web3.js';
 import { CHAINS, resolveChain, rpcEndpoints } from '../lib/chains.js';
 import { httpJson, jsonRpcFallback } from '../lib/http.js';
+import { MIN_AMOUNT_OUT, minAmountOut, requireAtLeast } from '../lib/min-amount-out.js';
 import { checkedDecimals, fetchErc20Decimals } from '../lib/agent-erc20.js';
 
 /**
@@ -115,6 +116,19 @@ const OPENOCEAN_SWAP_ABI = [{
   outputs: [{ name: 'returnAmount', type: 'uint256' }],
 }] as const;
 
+// Text from the answer is shown on one short line each.
+const oneLine = (text: unknown) => String(text ?? '?').replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '').slice(0, 24);
+
+// The highest gas limit among 36 executed swaps on seven chains was 1.2 million; about twice that is the most accepted.
+const MAX_SWAP_GAS = 2_500_000n;
+function swapGas(estimated: unknown): bigint {
+  const gas = /^\d{1,12}$/.test(String(estimated)) ? BigInt(String(estimated)) : 0n;
+  if (gas === 0n || gas > MAX_SWAP_GAS) {
+    throw new Error(`OpenOcean's gas limit is missing, not a whole number or above ${MAX_SWAP_GAS}; refusing to build it.`);
+  }
+  return gas;
+}
+
 function decodeOpenOceanSwap(data: unknown) {
   try {
     return decodeFunctionData({ abi: OPENOCEAN_SWAP_ABI, data: String(data) as Hex });
@@ -127,22 +141,32 @@ function decodeOpenOceanSwap(data: unknown) {
  * OpenOcean builds the calldata the user signs, so it must be the swap that was asked for: the
  * router's swap() for the requested tokens and amount, paying out to the account with at least the
  * shown minimum, and native value only for a native input. Throws otherwise.
+ * minOut is the quoted output less the requested slippage, worked out here; the provider's own minimum
+ * is never used. The input tokens go to srcReceiver, which must be the executor (`caller`) the same call hands control
+ * to. flags is 2 for a token input and 0 for a native one; both as in executed swaps read from eight chains. A few
+ * executed swaps (2 of 98) sent the tokens straight to another address, which can't be told apart from a redirect, so
+ * those are refused. No permit was asked for, so none may be there.
+ * LIMIT (quote trust): the output amount comes from the same answer, as with 1inch and Jupiter.
  */
-function checkOpenOceanSwap(data: any, want: { inToken: string; outToken: string; amount: bigint; account: string; minOut: bigint | undefined }): void {
+function checkOpenOceanSwap(data: any, want: { inToken: string; outToken: string; amount: bigint; account: string; minOut: bigint; floor: bigint }): void {
   if (String(data?.to ?? '').toLowerCase() !== OPENOCEAN_ROUTER) {
-    throw new Error(`OpenOcean returned a transaction to ${data?.to}, not the OpenOcean router; refusing to build it.`);
+    throw new Error('OpenOcean returned a transaction to an address that is not the OpenOcean router; refusing to build it.');
   }
-  const desc = decodeOpenOceanSwap(data?.data)?.args?.[1];
-  if (!desc) throw new Error('OpenOcean returned calldata that is not a router swap(); refusing to build it.');
-  const value = BigInt(data?.value ?? 0);
+  const [caller, desc] = decodeOpenOceanSwap(data?.data)?.args ?? [];
+  if (!caller || !desc) throw new Error('OpenOcean returned calldata that is not a router swap(); refusing to build it.');
+  const value = /^(?:\d+|0x[0-9a-f]+)$/i.test(String(data?.value ?? 0)) ? BigInt(String(data?.value ?? 0)) : -1n; // -1n never matches
   if (desc.srcToken.toLowerCase() !== want.inToken
     || desc.dstToken.toLowerCase() !== want.outToken
     || desc.dstReceiver.toLowerCase() !== want.account.toLowerCase()
     || desc.amount !== want.amount
-    || want.minOut === undefined || desc.minReturnAmount < want.minOut || desc.minReturnAmount === 0n
+    || desc.srcReceiver.toLowerCase() !== caller.toLowerCase()
+    || desc.flags !== (want.inToken === NATIVE_ADDR ? 0n : 2n)
+    || desc.permit !== '0x'
+    || desc.minReturnAmount < want.minOut || desc.minReturnAmount === 0n
     || value !== (want.inToken === NATIVE_ADDR ? want.amount : 0n)) {
-    throw new Error('OpenOcean swap calldata does not match the requested tokens, amount, recipient, minimum output or value; refusing to build it.');
+    throw new Error('OpenOcean swap calldata does not match the requested tokens, amount, receivers, flags, minimum output or value; refusing to build it.');
   }
+  requireAtLeast(desc.minReturnAmount, want.floor, 'OpenOcean');
 }
 
 // Solana programs a Jupiter swap transaction may call.
@@ -182,7 +206,7 @@ function decodeSolanaTx(b64: string) {
  * one Jupiter route instruction; the route spends the requested amount from the user's input-mint
  * account into the user's output-mint account; the priority fee is bounded. Throws otherwise.
  */
-function checkJupiterSwap(b64: string, want: { user: string; inputMint: string; outputMint: string; amount: bigint; slippageBps: number; quotedOut: bigint }): void {
+function checkJupiterSwap(b64: string, want: { user: string; inputMint: string; outputMint: string; amount: bigint; slippageBps: number; quotedOut: bigint; floor: bigint }): void {
   const refusal = (why: string) => new Error(`Jupiter swap transaction refused: ${why}.`);
   const tx = decodeSolanaTx(b64);
   if (!tx) throw refusal('it could not be decoded');
@@ -233,6 +257,7 @@ function checkJupiterSwap(b64: string, want: { user: string; inputMint: string; 
       if (data.length < 27 || tail.readBigUInt64LE(0) !== want.amount || tail.readBigUInt64LE(8) < want.quotedOut || tail.readUInt16LE(16) > want.slippageBps || tail[18] !== 0) {
         throw refusal('the route amount, quoted output, slippage or platform fee differs from the request');
       }
+      requireAtLeast((tail.readBigUInt64LE(8) * BigInt(10_000 - tail.readUInt16LE(16))) / 10_000n, want.floor, 'Jupiter');
       routes++;
     } else {
       throw refusal(`it calls an unexpected program ${program ?? '(lookup-table account)'}`);
@@ -284,6 +309,7 @@ export const dexTools: Tool[] = [
         amountIn: { type: 'string', description: 'Decimal amount of input token.' },
         slippageBps: { type: 'integer', minimum: 0, maximum: 5000, description: 'Max slippage in bps. Default 100.', default: 100 },
         account: { type: 'string', description: 'The wallet that will sign + broadcast (0x…).' },
+        minAmountOut: MIN_AMOUNT_OUT,
         gasPriceGwei: { type: 'number' },
         acknowledgeMainnet: {
           type: 'boolean',
@@ -293,7 +319,7 @@ export const dexTools: Tool[] = [
             'chaingpt_risk_token on the outToken and chaingpt_dex_quote to surface price impact.',
         },
       },
-      required: ['network', 'inToken', 'outToken', 'amountIn', 'account'],
+      required: ['network', 'inToken', 'outToken', 'amountIn', 'account', 'minAmountOut'],
     },
   },
   {
@@ -363,12 +389,13 @@ export const dexTools: Tool[] = [
         decimalsIn: { type: 'number', default: 9 },
         decimalsOut: { type: 'number', description: 'Decimals of the OUTPUT token. Display only.' },
         slippageBps: { type: 'integer', minimum: 0, maximum: 5000, default: 50 },
+        minAmountOut: MIN_AMOUNT_OUT,
         acknowledgeMainnet: {
           type: 'boolean',
           description: 'You must pass true. Solana mainnet swaps are irreversible.',
         },
       },
-      required: ['userPublicKey', 'inputMint', 'outputMint', 'amountIn'],
+      required: ['userPublicKey', 'inputMint', 'outputMint', 'amountIn', 'minAmountOut'],
     },
   },
 ];
@@ -400,6 +427,9 @@ export async function handleDexTool(
       const outToken = normalizeTokenAddress(String(args.outToken || ''));
       const amountIn = String(args.amountIn || '');
       const slippageBps = Number(args.slippageBps ?? 100);
+      if (!Number.isInteger(slippageBps) || slippageBps < 0 || slippageBps > 5000) {
+        return { content: [{ type: 'text', text: `slippageBps must be an integer between 0 and 5000 (got ${args.slippageBps}).` }] };
+      }
       const slippagePct = slippageBps / 100; // OpenOcean uses percentage (e.g. 1 = 1%)
       const gasPriceGwei = args.gasPriceGwei;
 
@@ -424,6 +454,7 @@ export async function handleDexTool(
 
       const account = (args.account as string | undefined) || '0x0000000000000000000000000000000000000000';
       const path = name === 'chaingpt_dex_build_swap_tx' ? 'swap' : 'quote';
+      const floor = path === 'swap' ? minAmountOut(args) : 0n;
       if (path === 'swap' && (!/^0x[0-9a-fA-F]{40}$/.test(account) || /^0x0{40}$/.test(account))) {
         throw new Error('account must be the 0x address of the wallet that will sign the swap.');
       }
@@ -471,45 +502,43 @@ export async function handleDexTool(
         return {
           content: [{
             type: 'text',
-            text: `OpenOcean ${path} failed: ${JSON.stringify(res, null, 2)}`,
+            text: `OpenOcean ${path} failed (code ${oneLine(res?.code)}): ${oneLine(res?.error ?? res?.message ?? 'no usable answer')}`,
           }],
         };
       }
 
-      const inDec = Number(data.inToken?.decimals ?? 18);
-      const outDec = Number(data.outToken?.decimals ?? 18);
-      const inAmt = data.inAmount ? formatUnits(BigInt(data.inAmount), inDec) : amountIn;
-      const outAmt = data.outAmount ? formatUnits(BigInt(data.outAmount), outDec) : 'n/a';
-      // OpenOcean's quote endpoint often omits minOutAmount — derive it from
-      // the expected output and the slippage tolerance instead of showing n/a.
-      const minOutRaw = data.minOutAmount
-        ? BigInt(data.minOutAmount)
-        : data.outAmount
-          ? (BigInt(data.outAmount) * BigInt(Math.round(10_000 - slippagePct * 100))) / 10_000n
-          : undefined;
-      const minOut = minOutRaw !== undefined ? formatUnits(minOutRaw, outDec) : 'n/a';
+      // Read on chain, not from OpenOcean's answer, so that the amounts shown are right.
+      const outDecimals = outToken === NATIVE_ADDR ? 18 : await fetchErc20Decimals(network, outToken);
+      const outAmt = formatUnits(BigInt(data.outAmount), outDecimals);
+      // Always from the expected output and the requested slippage; OpenOcean's own minOutAmount is not used.
+      const minOutRaw = (BigInt(data.outAmount) * BigInt(10_000 - slippageBps)) / 10_000n;
+      const minOut = formatUnits(minOutRaw, outDecimals);
 
       const lines: string[] = [];
       lines.push(`${name === 'chaingpt_dex_build_swap_tx' ? 'Swap transaction' : 'Swap quote'} — ${CHAINS[network]?.name ?? network}`);
       lines.push('');
-      lines.push(`In:              ${inAmt} ${data.inToken?.symbol ?? '?'} (${data.inToken?.address ?? inToken})`);
-      lines.push(`Out (expected):  ${outAmt} ${data.outToken?.symbol ?? '?'} (${data.outToken?.address ?? outToken})`);
-      lines.push(`Min out:         ${minOut} ${data.outToken?.symbol ?? '?'} (after ${slippagePct}% slippage)`);
-      if (data.price_impact !== undefined) lines.push(`Price impact:    ${data.price_impact}`);
-      if (data.estimatedGas) lines.push(`Est. gas:        ${data.estimatedGas}`);
+      lines.push(`In:              ${amountIn} ${oneLine(data.inToken?.symbol)} (${inToken})`);
+      lines.push(`Out (expected):  ${outAmt} ${oneLine(data.outToken?.symbol)} (${outToken})`);
+      lines.push(`Min out:         ${minOut} ${oneLine(data.outToken?.symbol)} (after ${slippagePct}% slippage)`);
+      if (data.price_impact !== undefined) lines.push(`Price impact:    ${oneLine(data.price_impact)}`);
+      if (data.estimatedGas) lines.push(`Est. gas:        ${oneLine(data.estimatedGas)}`);
       if (data.dexes && Array.isArray(data.dexes)) {
-        lines.push(`Route:           ${data.dexes.map((d: any) => d.dexCode ?? d).slice(0, 5).join(' → ')}`);
+        lines.push(`Route:           ${data.dexes.slice(0, 5).map((d: any) => oneLine(d?.dexCode ?? d)).join(' → ')}`);
       }
 
       if (name === 'chaingpt_dex_build_swap_tx') {
-        checkOpenOceanSwap(data, { inToken, outToken, amount: amountRaw, account, minOut: minOutRaw });
+        checkOpenOceanSwap(data, { inToken, outToken, amount: amountRaw, account, minOut: minOutRaw, floor });
+        const gas = swapGas(data.estimatedGas);
+        lines.push(`Max network fee: ${formatUnits(gas * resolvedGasPrice, 18)} ${CHAINS[network]?.native ?? 'native coin'} (gas limit × gas price; some layer-2 networks add a data fee)`);
+        lines.push(`Your minimum:    ${formatUnits(floor, outDecimals)} ${oneLine(data.outToken?.symbol)} (minAmountOut)`);
+        lines.push('Compare the expected amount with a second source before you sign.');
         const tx = {
           chainId: CHAINS[network]?.chainId,
           to: data.to,
           data: data.data,
           value: data.value ? '0x' + BigInt(data.value).toString(16) : '0x0',
-          gas: data.estimatedGas ? '0x' + BigInt(data.estimatedGas).toString(16) : undefined,
-          gasPrice: data.gasPrice ? '0x' + BigInt(data.gasPrice).toString(16) : undefined,
+          gas: '0x' + gas.toString(16),
+          gasPrice: '0x' + resolvedGasPrice.toString(16), // the price asked for, never the one in the answer
         };
         lines.push('');
         lines.push('--- Unsigned transaction (paste into your wallet) ---');
@@ -612,7 +641,7 @@ export async function handleDexTool(
       lines.push('');
       lines.push(`Token:           ${token}`);
       lines.push(`Owner:           ${owner}`);
-      lines.push(`Spender:         ${spender}  (OpenOcean router)`);
+      lines.push(`Spender:         ${spender}  ${spender.toLowerCase() === OPENOCEAN_ROUTER ? '(OpenOcean router)' : '(NOT the OpenOcean router: approve only if you know this contract)'}`);
       lines.push(
         `Amount:          ${amountInput === 'max' ? 'unlimited (uint256 max)' : `${amountInput} (× 10^${decimals})`}`
       );
@@ -630,6 +659,7 @@ export async function handleDexTool(
       const amountIn = String(args.amountIn || '');
       const decimalsIn = Number(args.decimalsIn ?? 9);
       const slippageBps = Number(args.slippageBps ?? 50);
+      const floor = name === 'chaingpt_dex_jupiter_build_swap_tx' && args.acknowledgeMainnet === true ? minAmountOut(args) : 0n;
       const rawAmount = parseUnits(amountIn as `${number}`, decimalsIn).toString();
 
       const quoteUrl =
@@ -698,7 +728,8 @@ export async function handleDexTool(
 
       const swapTransaction = swap?.swapTransaction;
       if (typeof swapTransaction !== 'string' || !swapTransaction) throw new Error('Jupiter returned no swapTransaction.');
-      checkJupiterSwap(swapTransaction, { user: userPublicKey, inputMint, outputMint, amount: BigInt(rawAmount), slippageBps, quotedOut: BigInt(quote.outAmount) });
+      checkJupiterSwap(swapTransaction, { user: userPublicKey, inputMint, outputMint, amount: BigInt(rawAmount), slippageBps, quotedOut: BigInt(quote.outAmount), floor });
+      lines.push(`Your minimum:    ${floor} raw units (minAmountOut)`);
 
       lines.push('');
       lines.push('--- Serialized swap transaction (base64) ---');

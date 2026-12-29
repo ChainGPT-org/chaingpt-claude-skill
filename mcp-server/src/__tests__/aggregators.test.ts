@@ -7,6 +7,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import './_setup.js';
 
 import { aggregatorTools, handleAggregatorTool, checkOneInchSwap } from '../tools/aggregators.js';
+import { dexTools, handleDexTool } from '../tools/dex.js';
+import { bridgeTools, handleBridgeTool } from '../tools/bridge.js';
 import { decodeFunctionData, encodeAbiParameters, encodeFunctionData, parseAbi, parseAbiParameters } from 'viem';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -154,12 +156,14 @@ describe('1inch tools — key gating', () => {
       amountIn: '100',
       decimalsIn: 6,
       from: '0x1111111111111111111111111111111111111111',
+      minAmountOut: '1',
       acknowledgeMainnet: true,
     });
     const t = r.content[0].text;
     expect(t).toContain('Unsigned transaction');
     expect(t).toContain('0x111111125421cA6dc452d289314280a0f8842A65');
     expect(t).toContain('"chainId": 1');
+    expect(t).toMatch(/minimum .*independent price/);
   });
 
   it('1inch_swap_tx refuses a tx that does not call the 1inch router or carries unexpected value', async () => {
@@ -170,7 +174,7 @@ describe('1inch tools — key gating', () => {
     );
     const args = {
       network: 'ethereum', inToken: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', outToken: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
-      amountIn: '100', decimalsIn: 6, from: '0x1111111111111111111111111111111111111111', acknowledgeMainnet: true,
+      amountIn: '100', minAmountOut: '1', decimalsIn: 6, from: '0x1111111111111111111111111111111111111111', acknowledgeMainnet: true,
     };
     swap({ to: '0x2222222222222222222222222222222222222222' });
     await expect(handleAggregatorTool('chaingpt_dex_1inch_swap_tx', args)).rejects.toThrow(/not a 1inch router call/);
@@ -181,10 +185,10 @@ describe('1inch tools — key gating', () => {
   });
 });
 
-describe('C10 row 726: 1inch calldata is decoded and bound to the request', () => {
+describe('1inch calldata is decoded and bound to the request', () => {
   beforeEach(() => { vi.restoreAllMocks(); process.env.ONEINCH_API_KEY = 'test-1inch-key'; });
   afterEach(() => { delete process.env.ONEINCH_API_KEY; });
-  const args = { network: 'ethereum', inToken: USDC, outToken: WETH, amountIn: '100', decimalsIn: 6, from: WALLET, slippageBps: 100, acknowledgeMainnet: true };
+  const args = { network: 'ethereum', inToken: USDC, outToken: WETH, amountIn: '100', decimalsIn: 6, from: WALLET, slippageBps: 100, minAmountOut: '1', acknowledgeMainnet: true };
   const answer = (data: string, extra: Record<string, unknown> = {}) => vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
     new Response(JSON.stringify({ dstAmount: '50000000000000000', tx: { from: WALLET, to: ROUTER, data, value: '0', ...extra } }), { status: 200 }));
 
@@ -235,7 +239,18 @@ describe('C10 row 726: 1inch calldata is decoded and bound to the request', () =
     expect(text).toContain(`dstReceiver:     ${WALLET}`);
     expect(text).toContain(`srcReceiver:     ${EXECUTOR}`);
     expect(text).toContain(`executor:        ${EXECUTOR}`);
-    expect(text).toMatch(/malicious or spoofed 1inch answer could lower both/);
+    expect(text).toContain('Your minimum:    1 base units');
+  });
+
+  it("refuses a minimum output below the caller's own, even when 1inch lowers its quote and the calldata together", async () => {
+    const low = () => vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ dstAmount: '10', tx: { from: WALLET, to: ROUTER, data: swapData({ minReturnAmount: 10n }), value: '0' } }), { status: 200 }));
+    low();
+    await expect(handleAggregatorTool('chaingpt_dex_1inch_swap_tx', { ...args, minAmountOut: '49000000000000000' })).rejects.toThrow(/less than your minAmountOut/);
+    answer(swapData());
+    expect((await handleAggregatorTool('chaingpt_dex_1inch_swap_tx', { ...args, minAmountOut: '49500000000000000' })).content[0].text).toContain('Unsigned transaction');
+    answer(swapData());
+    await expect(handleAggregatorTool('chaingpt_dex_1inch_swap_tx', { ...args, minAmountOut: '49500000000000001' })).rejects.toThrow(/less than your minAmountOut/);
   });
 
   it('passes a valid native-source swap (value = amount), asked as 0xeee or as 0x0', async () => {
@@ -288,11 +303,11 @@ describe('C10 row 726: 1inch calldata is decoded and bound to the request', () =
   });
 });
 
-describe('C10 row 726 (R4): the admin slippage cap', () => {
+describe('The admin slippage cap', () => {
   let dir: string;
   beforeEach(() => { vi.restoreAllMocks(); process.env.ONEINCH_API_KEY = 'test-1inch-key'; dir = mkdtempSync(join(tmpdir(), 'slip-')); });
   afterEach(() => { delete process.env.ONEINCH_API_KEY; delete process.env.CHAINGPT_AGENT_POLICY_FILE; rmSync(dir, { recursive: true, force: true }); });
-  const args = { network: 'ethereum', inToken: USDC, outToken: WETH, amountIn: '100', decimalsIn: 6, from: WALLET, acknowledgeMainnet: true };
+  const args = { network: 'ethereum', inToken: USDC, outToken: WETH, amountIn: '100', decimalsIn: 6, from: WALLET, minAmountOut: '1', acknowledgeMainnet: true };
   const policy = (extra: Record<string, unknown>) => {
     const file = join(dir, 'policy.json');
     writeFileSync(file, JSON.stringify({ version: 1, killSwitch: true, ...extra }));
@@ -369,6 +384,7 @@ describe('CoW Protocol tools', () => {
       sellAmount: '100',
       sellDecimals: 6,
       from: '0x1111111111111111111111111111111111111111',
+      minAmountOut: '1',
       acknowledgeMainnet: true,
     });
     const t = r.content[0].text;
@@ -387,7 +403,7 @@ describe('CoW Protocol tools', () => {
       { status: 200, headers: { 'content-type': 'application/json' } }));
     const args = { network: 'ethereum', sellToken: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', // gitleaks:allow (public token contract addresses)
       buyToken: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', sellAmount: '100', sellDecimals: 6, // gitleaks:allow (public token contract addresses)
-      from: '0x1111111111111111111111111111111111111111', acknowledgeMainnet: true };
+      from: '0x1111111111111111111111111111111111111111', minAmountOut: '1', acknowledgeMainnet: true };
 
     quote({ receiver: ATT, appData: '0x' + 'ab'.repeat(32) });
     const t = (await handleAggregatorTool('chaingpt_dex_cow_create_order', args)).content[0].text;
@@ -405,9 +421,21 @@ describe('CoW Protocol tools', () => {
     await expect(handleAggregatorTool('chaingpt_dex_cow_create_order', args)).rejects.toThrow(/does not match/);
   });
 
+  it("cow_create_order never writes less than the caller's minimum into the order", async () => {
+    const args = { network: 'ethereum', sellToken: USDC, buyToken: WETH, sellAmount: '100', sellDecimals: 6, from: WALLET, acknowledgeMainnet: true };
+    const create = (buyAmount: string, minAmountOut: string) => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ quote: {
+        sellToken: USDC, buyToken: WETH, sellAmount: '99500000', feeAmount: '500000', buyAmount, kind: 'sell' } }), { status: 200 }));
+      return handleAggregatorTool('chaingpt_dex_cow_create_order', { ...args, minAmountOut });
+    };
+    await expect(create('10', '49000000000000000')).rejects.toThrow(/less than your minAmountOut/);
+    expect((await create('50000000000000000', '49000000000000000')).content[0].text).toContain('"buyAmount": "49500000000000000"'); // quote less 1%
+    expect((await create('50000000000000000', '49900000000000000')).content[0].text).toContain('"buyAmount": "49900000000000000"');
+  });
+
   it('cow_create_order refuses negative, malformed or over-precise amounts', async () => {
     const base = { network: 'ethereum', sellToken: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', buyToken: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', // gitleaks:allow (public token contract addresses)
-      sellDecimals: 6, from: '0x1111111111111111111111111111111111111111', acknowledgeMainnet: true };
+      sellDecimals: 6, from: '0x1111111111111111111111111111111111111111', minAmountOut: '1', acknowledgeMainnet: true };
     for (const sellAmount of ['-1', '1e6', '1.1234567', '0', '0.000']) {
       await expect(handleAggregatorTool('chaingpt_dex_cow_create_order', { ...base, sellAmount })).rejects.toThrow(/positive decimal|decimal places/);
     }
@@ -448,8 +476,34 @@ describe('CoW Protocol tools', () => {
       sellAmount: '100',
       sellDecimals: 6,
       from: '0x1111111111111111111111111111111111111111',
+      minAmountOut: '1',
       acknowledgeMainnet: true,
     });
     expect(r.content[0].text).toContain('does not support polygon');
+  });
+});
+
+describe('minAmountOut', () => {
+  it('is required by every builder, as a whole number, before any request', async () => {
+    vi.restoreAllMocks();
+    process.env.ONEINCH_API_KEY = 'test-1inch-key';
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    const sol = 'So11111111111111111111111111111111111111112';
+    const evm = { network: 'ethereum', inToken: '0x0000000000000000000000000000000000000000', outToken: USDC, amountIn: '1', acknowledgeMainnet: true };
+    const builders: Array<[any[], string, (a: any) => Promise<unknown>, Record<string, unknown>]> = [
+      [aggregatorTools, 'chaingpt_dex_1inch_swap_tx', a => handleAggregatorTool('chaingpt_dex_1inch_swap_tx', a), { ...evm, decimalsIn: 18, from: WALLET }],
+      [aggregatorTools, 'chaingpt_dex_cow_create_order', a => handleAggregatorTool('chaingpt_dex_cow_create_order', a), { network: 'ethereum', sellToken: USDC, buyToken: WETH, sellAmount: '1', sellDecimals: 6, from: WALLET, acknowledgeMainnet: true }],
+      [dexTools as any[], 'chaingpt_dex_build_swap_tx', a => handleDexTool('chaingpt_dex_build_swap_tx', a), { ...evm, account: WALLET, gasPriceGwei: 30 }],
+      [dexTools as any[], 'chaingpt_dex_jupiter_build_swap_tx', a => handleDexTool('chaingpt_dex_jupiter_build_swap_tx', a), { userPublicKey: sol, inputMint: sol, outputMint: sol, amountIn: '1', acknowledgeMainnet: true }],
+      [bridgeTools as any[], 'chaingpt_bridge_build_deposit_tx', a => handleBridgeTool('chaingpt_bridge_build_deposit_tx', a), { inputToken: USDC, outputToken: USDC, originChain: 'base', destinationChain: 'ethereum', amount: '1', decimals: 6, depositor: WALLET, acknowledgeMainnet: true }],
+    ];
+    for (const [tools, name, call, args] of builders) {
+      expect(tools.find(t => t.name === name).inputSchema.required).toContain('minAmountOut');
+      for (const minAmountOut of [undefined, '', '0', '-1', '1.5', '1e6', 1000000, '0x10']) {
+        await expect(call({ ...args, minAmountOut }), `${name} ${minAmountOut}`).rejects.toThrow(/minAmountOut is required/);
+      }
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    delete process.env.ONEINCH_API_KEY;
   });
 });

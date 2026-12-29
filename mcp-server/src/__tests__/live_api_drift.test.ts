@@ -16,7 +16,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe('OpenOcean v4 atomic units', () => {
   it('preserves sub-gwei RPC gas and native input precision', async () => {
-    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response({ result: '0x3b9aca' })).mockResolvedValueOnce(response(quote));
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response({ result: '0x3b9aca' })).mockResolvedValueOnce(response(quote)).mockResolvedValueOnce(response({ result: '0x06' }));
     await handleDexTool('chaingpt_dex_quote', { network: 'base', inToken: native, outToken: usdc, amountIn: '0.01' });
     const url = new URL(String(fetch.mock.calls[1][0]));
     expect(url.searchParams.get('amountDecimals')).toBe('10000000000000000');
@@ -67,7 +67,7 @@ describe('Jupiter canonical Swap V1 host', () => {
     vi.stubEnv('JUPITER_API_KEY', 'fixture-jupiter-key');
     const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response({ inputMint: sol, outputMint: sol, inAmount: '1000000000', outAmount: '1' })).mockResolvedValueOnce(response({ swapTransaction: 'unsigned-fixture' }));
     // The fixture is not a real transaction, so the decoded-transaction check refuses to return it.
-    await expect(handleDexTool('chaingpt_dex_jupiter_build_swap_tx', { inputMint: sol, outputMint: sol, amountIn: '1', userPublicKey: sol, acknowledgeMainnet: true }))
+    await expect(handleDexTool('chaingpt_dex_jupiter_build_swap_tx', { inputMint: sol, outputMint: sol, amountIn: '1', userPublicKey: sol, minAmountOut: '1', acknowledgeMainnet: true }))
       .rejects.toThrow(/could not be decoded/);
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(fetch.mock.calls[1][0]).toBe('https://api.jup.ag/swap/v1/swap');
