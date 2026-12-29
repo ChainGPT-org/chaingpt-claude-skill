@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.28.0] - 2026-12-29
+### Changed
+- The 1inch, CoW, OpenOcean, Jupiter and Across builders require `minAmountOut`, the least output you accept, in the output token's smallest unit.
+- `chaingpt_x402_fetch` completes a payment with `paymentId` and `signature` instead of `xPaymentHeader`, and `chaingpt_x402_build_payment` is a preview that takes no signature.
+
+### Added
+- The 1inch, CoW, OpenOcean and Jupiter builders compare the quote with DexScreener's prices and refuse one more than 5% below them.
+
 ## [1.27.1] - 2026-12-28
 ### Changed
 - Update @chaingpt/nft to 0.1.5. After updating the plugin, rerun `npm ci --omit=dev --ignore-scripts` in `mcp-server`. (#150)

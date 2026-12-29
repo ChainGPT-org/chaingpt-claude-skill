@@ -64,7 +64,7 @@ if (!API_KEY) {
 }
 
 const server = new Server(
-  { name: 'chaingpt', version: '1.27.1' },
+  { name: 'chaingpt', version: '1.28.0' },
   { capabilities: { tools: {} } }
 );
 
