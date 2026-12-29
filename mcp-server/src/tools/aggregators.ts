@@ -6,7 +6,7 @@ import { readBounded } from '../lib/public-url.js';
 import { maxSwapSlippageBps } from '../lib/agent-policy.js';
 import { MIN_AMOUNT_OUT, minAmountOut, requireAtLeast } from '../lib/min-amount-out.js';
 import { checkSecondPrice } from '../lib/second-price.js';
-import { oneLine } from './dex.js';
+import { noBreaks, oneLine } from './dex.js';
 
 /**
  * Tier-6.2 alternative DEX aggregators: 1inch v6 + CoW Protocol.
@@ -529,7 +529,7 @@ export async function handleAggregatorTool(
 
     return { content: [{ type: 'text', text: `Unknown aggregator tool: ${name}` }] };
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = noBreaks(error instanceof Error ? error.message : error);
     throw new Error(`ChainGPT Aggregator error: ${message}`);
   }
 }

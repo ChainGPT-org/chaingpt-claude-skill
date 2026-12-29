@@ -533,6 +533,8 @@ describe('The quote is compared with a second price', () => {
     const out = (await handleAggregatorTool('chaingpt_dex_1inch_quote', { network: 'ethereum', inToken: USDC, outToken: WETH, amountIn: '100', decimalsIn: 6 })).content[0].text;
     expect(out).toContain('BSecond price:');
     expect(out).not.toMatch(/^(Second price|---)|\u2028/m);
+    reply({ dstAmount: '50000000000000000', tx: { from: WALLET, to: ROUTER, data: swapData(), value: `0${text}` } });
+    await expect(handleAggregatorTool('chaingpt_dex_1inch_swap_tx', { network: 'ethereum', inToken: USDC, outToken: WETH, amountIn: '100', decimalsIn: 6, from: WALLET, minAmountOut: '1', acknowledgeMainnet: true })).rejects.toThrow(/^[^\n\u2028]*Cannot convert 0Second price[^\n\u2028]*$/);
   });
 
   it('CoW: refuses a lowered quote', async () => {

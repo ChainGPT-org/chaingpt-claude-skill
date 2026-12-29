@@ -117,8 +117,9 @@ const OPENOCEAN_SWAP_ABI = [{
   outputs: [{ name: 'returnAmount', type: 'uint256' }],
 }] as const;
 
-// Text from the answer is shown on one short line each.
-export const oneLine = (text: unknown) => String(text ?? '?').replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '').slice(0, 24);
+// Text from the answer is shown on one short line each, and never starts a line of its own in an error.
+export const noBreaks = (text: unknown) => String(text).replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '');
+export const oneLine = (text: unknown) => noBreaks(text ?? '?').slice(0, 24);
 
 // The highest gas limit among 36 executed swaps on seven chains was 1.2 million; about twice that is the most accepted.
 const MAX_SWAP_GAS = 2_500_000n;
@@ -672,7 +673,7 @@ export async function handleDexTool(
       const headers = apiKey ? { 'x-api-key': apiKey } : undefined;
       const quote = await httpJson<any>(quoteUrl, { headers });
       if (!quote || quote.error) {
-        return { content: [{ type: 'text', text: `Jupiter quote error: ${quote?.error ?? 'unknown'}` }] };
+        return { content: [{ type: 'text', text: `Jupiter quote error: ${oneLine(quote?.error ?? 'unknown')}` }] };
       }
 
       // Jupiter doesn't return token decimals. NEVER guess them (a wrong guess
@@ -684,11 +685,11 @@ export async function handleDexTool(
       lines.push('');
       lines.push(`Input mint:      ${inputMint}`);
       lines.push(`Output mint:     ${outputMint}`);
-      lines.push(`Amount in:       ${amountIn} (raw: ${quote.inAmount})`);
+      lines.push(`Amount in:       ${amountIn} (raw: ${oneLine(quote.inAmount)})`);
       lines.push(
         decimalsOut !== undefined
-          ? `Amount out:      ${formatUnits(BigInt(quote.outAmount), decimalsOut)} (raw: ${quote.outAmount})`
-          : `Amount out:      ${quote.outAmount} raw units — pass decimalsOut (e.g. 6 for USDC) for a human-readable amount`
+          ? `Amount out:      ${formatUnits(BigInt(quote.outAmount), decimalsOut)} (raw: ${oneLine(quote.outAmount)})`
+          : `Amount out:      ${oneLine(quote.outAmount)} raw units — pass decimalsOut (e.g. 6 for USDC) for a human-readable amount`
       );
       if (quote.priceImpactPct) lines.push(`Price impact:    ${Number(quote.priceImpactPct).toFixed(4)}%`);
       if (quote.routePlan) lines.push(`Route hops:      ${Number(quote.routePlan.length)}`);
@@ -730,7 +731,8 @@ export async function handleDexTool(
       });
 
       const swapTransaction = swap?.swapTransaction;
-      if (typeof swapTransaction !== 'string' || !swapTransaction) throw new Error('Jupiter returned no swapTransaction.');
+      // Decoding skips what isn't base64, but the text is shown whole: nothing may stand beside the checked transaction.
+      if (typeof swapTransaction !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(swapTransaction)) throw new Error('Jupiter returned a swapTransaction that could not be decoded.');
       checkJupiterSwap(swapTransaction, { user: userPublicKey, inputMint, outputMint, amount: BigInt(rawAmount), slippageBps, quotedOut: BigInt(quote.outAmount), floor });
       const second = await checkSecondPrice({ provider: 'Jupiter', network: 'solana', inToken: inputMint, outToken: outputMint, amountIn: BigInt(rawAmount), quotedOut: BigInt(quote.outAmount), floor });
       lines.push(`Your minimum:    ${floor} raw units (minAmountOut)`);
@@ -746,7 +748,7 @@ export async function handleDexTool(
 
     return { content: [{ type: 'text', text: `Unknown DEX tool: ${name}` }] };
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = noBreaks(error instanceof Error ? error.message : error);
     throw new Error(`ChainGPT DEX error: ${message}`);
   }
 }
