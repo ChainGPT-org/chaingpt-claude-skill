@@ -271,6 +271,11 @@ function createSession(): string {
   return sid;
 }
 
+/** What a sign-out form must carry. It follows from the session id, so it fits one session only, and it doesn't reveal the id. */
+function signOutToken(sid: string): string {
+  return createHmac('sha256', sid).update('sign-out').digest('hex');
+}
+
 function checkHost(req: IncomingMessage, port: number): boolean {
   // DNS-rebinding defense: a hostile page can rebind its domain to 127.0.0.1
   // and the victim browser will then reach this server with Host: attacker.tld.
@@ -868,6 +873,7 @@ async function renderDashboard(res: ServerResponse, address: string, chains: str
     chains,
     flashBlock,
     qrDataUri,
+    csrf: signOutToken(parseCookies(res.req.headers.cookie).cg_admin_sid ?? ''),
   });
   res.writeHead(flash?.kind === 'err' ? 400 : 200, { 'content-type': 'text/html; charset=utf-8' });
   res.end(html);
@@ -884,6 +890,7 @@ interface TabbedOpts {
   chains: string[];
   flashBlock: string;
   qrDataUri: string;
+  csrf: string;
 }
 
 function renderTabbedDashboard(o: TabbedOpts): string {
@@ -964,7 +971,7 @@ function renderTabbedDashboard(o: TabbedOpts): string {
     </div>
   </div>
   <div class="actions">
-    <form method="post" action="/logout"><button class="btn secondary small">Logout</button></form>
+    <form method="post" action="/logout"><input type="hidden" name="csrf" value="${o.csrf}"/><button class="btn secondary small">Logout</button></form>
   </div>
 </header>
 
@@ -1205,7 +1212,7 @@ ${o.flashBlock}
   <div class="card">
     <div class="card-head"><h2>Session</h2></div>
     <p>Session expires after 1h of inactivity.</p>
-    <form method="post" action="/logout"><button class="btn secondary small">Logout now</button></form>
+    <form method="post" action="/logout"><input type="hidden" name="csrf" value="${o.csrf}"/><button class="btn secondary small">Logout now</button></form>
   </div>
 </section>
 
@@ -1444,7 +1451,13 @@ async function handleAgentWalletToolUnlocked(
               return;
             }
             const sid = parseCookies(req.headers.cookie).cg_admin_sid;
-            if (sid) sessions.delete(sid);
+            const { csrf = '' } = parseFormBody(await readBody(req));
+            if (!sid || !timingSafeStrEqual(csrf, signOutToken(sid))) {
+              res.writeHead(403, { 'content-type': 'text/plain' });
+              res.end('Sign-out token missing or wrong. Reload the dashboard and try again.');
+              return;
+            }
+            sessions.delete(sid);
             res.writeHead(302, {
               'set-cookie': `cg_admin_sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`,
               'location': '/',
