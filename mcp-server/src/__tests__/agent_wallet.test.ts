@@ -8,6 +8,7 @@ import { findTemplate } from '../lib/agent-policy-templates.js';
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -851,10 +852,66 @@ describe('Admin dashboard HTTP endpoints', () => {
     expect(dash).toContain("m.name = 'mode'; m.value = 'form'");
     expect(dash).toContain("d.name = 'baseDigest'");
   }, 20_000);
+
+  describe('sign-out', () => {
+    let port = PORT + 10, base = '', cookie = '';
+    // node:http sends exactly these headers; fetch may add or drop an Origin or Referer of its own.
+    const send = (method: string, path: string, headers: Record<string, string> = {}) => new Promise<number>((done, failed) => {
+      request(base + path, { method, headers: { ...headers, cookie: `cg_admin_sid=${cookie}` } }, (r) => { r.resume(); done(r.statusCode!); }).on('error', failed).end();
+    });
+    const signedIn = async () => (await send('GET', '/api/templates')) === 200;
+    beforeEach(async () => {
+      port += 1; base = `http://127.0.0.1:${port}`;
+      await handleAgentWalletTool('chaingpt_agent_wallet_init', {});
+      await handleAgentWalletTool('chaingpt_agent_wallet_serve_ui', { port, chains: ['ethereum'] });
+      cookie = await adminLogin(base);
+      expect(await signedIn()).toBe(true);
+    });
+
+    it("works from the dashboard's own page, also when only a Referer is sent", async () => {
+      expect(await send('POST', '/logout', { origin: base })).toBe(302);
+      expect(await signedIn()).toBe(false);
+      cookie = await adminLogin(base);
+      expect(await send('POST', '/logout', { referer: `${base}/dashboard` })).toBe(302);
+      expect(await signedIn()).toBe(false);
+    });
+
+    it('is refused without an Origin, unless the Referer is a page of this dashboard', async () => {
+      for (const referer of ['', 'http://other.example/', `http://other.example/?${base}/`, `${base}.other.example/`, `${base}0/`, base.replace('http:', 'https:') + '/'])
+        expect(await send('POST', '/logout', referer ? { referer } : {}), referer || 'neither header').toBe(403);
+      expect(await signedIn()).toBe(true);
+    });
+
+    it('is refused for the origin "null", whatever the Referer says', async () => {
+      expect(await send('POST', '/logout', { origin: 'null' })).toBe(403);
+      expect(await send('POST', '/logout', { origin: 'null', referer: `${base}/dashboard` })).toBe(403);
+      expect(await signedIn()).toBe(true);
+    });
+
+    it('is refused for every origin that is not exactly this one', async () => {
+      for (const origin of ['http://other.example', `${base}.other.example`, `${base}0`, 'http://127.0.0.1', base.replace('http:', 'https:')])
+        expect(await send('POST', '/logout', { origin, referer: `${base}/dashboard` }), origin).toBe(403);
+      expect(await signedIn()).toBe(true);
+    });
+
+    it("happens by POST only, even with the dashboard's own origin", async () => {
+      for (const method of ['GET', 'HEAD', 'PUT', 'DELETE']) {
+        await send(method, '/logout', { origin: base });
+        expect(await signedIn(), method).toBe(true);
+      }
+    });
+
+    it('the session cookie is not sent along from other sites', async () => {
+      expect(await signIn(base)).toMatch(/^cg_admin_sid=[a-f0-9]+; HttpOnly; SameSite=Strict;/);
+    });
+  });
 });
 
 /** Log in to the admin dashboard with the token from its 0600 file (the human-side path). */
 async function adminLogin(base: string): Promise<string> {
+  return (await signIn(base)).match(/cg_admin_sid=([a-f0-9]+)/)![1];
+}
+async function signIn(base: string): Promise<string> {
   const { readFileSync } = await import('node:fs');
   const token = readFileSync(process.env.CHAINGPT_ADMIN_TOKEN_FILE || join(TMP, '.admin-token'), 'utf8').trim();
   const r = await fetch(`${base}/login`, {
@@ -864,5 +921,5 @@ async function adminLogin(base: string): Promise<string> {
     redirect: 'manual',
   });
   expect(r.status).toBe(302);
-  return r.headers.get('set-cookie')!.match(/cg_admin_sid=([a-f0-9]+)/)![1];
+  return r.headers.get('set-cookie')!;
 }
